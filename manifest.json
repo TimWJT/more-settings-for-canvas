@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "More Settings for Canvas",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "A calmer Canvas: fast dark mode, upcoming work on each course card, a better to-do list with your own items, dashboard notes, due-soon reminders on other sites and a course file downloader.",
   "icons": {
     "48": "icon.svg",

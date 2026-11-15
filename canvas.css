@@ -5,9 +5,10 @@
    buttons, coloured labels, pictures and videos keep their exact colours. This sheet covers the page shell, plain
    elements and the libraries Canvas uses (jQuery UI, FullCalendar, TinyMCE, SlickGrid); content/dark.js recolours
    the rest live (InstUI parts with hashed class names, inline white backgrounds in course content).
-   :where() keeps these rules weak so Canvas's own coloured parts win. Screen only, so printing stays light. */
+   :where() keeps these rules weak so Canvas's own coloured parts win. Screen only, so printing stays light, and off
+   in high contrast mode (forced colours), so the system's colours win. */
 
-@media screen {
+@media screen and (forced-colors: none) {
   :root[data-mscv-dark] {
     --msc-page: #161616;
     --msc-surface: #1e1e1e;
@@ -33,6 +34,10 @@
     color: var(--msc-text);
     border-color: var(--msc-border);
   }
+  /* Parts content/dark.js saw turn light on hover or focus (it tags them as they are reached). */
+  html[data-mscv-dark] [data-mscv-hover~="b"]:is(:hover, :focus-within, :active) { background-color: var(--msc-raised) !important; }
+  html[data-mscv-dark] [data-mscv-hover~="c"]:is(:hover, :focus-within, :active) { color: var(--msc-text) !important; }
+
   html[data-mscv-dark] :where(#breadcrumbs a, #section-tabs a, .ic-app-course-menu a) { color: var(--msc-text); }
   html[data-mscv-dark] :where(#content, #right-side, #left-side, .ui-dialog, .user_content)
     :where(a:not(.btn, .Button, [role="button"], [style*="color"])) { color: var(--msc-link); }

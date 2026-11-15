@@ -41,7 +41,7 @@
     const keys = Object.keys(all).filter((k) => /^myTodos\d?$/.test(k)).sort();
     const now = Date.now();
     return keys.flatMap((k) => (Array.isArray(all[k]) ? all[k] : []))
-      .filter((t) => t && typeof t.t === 'string' && typeof t.i === 'string' && Number.isFinite(t.d) && t.d > now);
+      .filter((t) => t && typeof t.t === 'string' && typeof t.i === 'string' && Number.isFinite(t.d) && t.d > now - 60 * DAY);
   }
 
   function takeData(all) {
@@ -189,7 +189,7 @@
         if (mscItemSize('courses', courses) <= MSC_ITEM_LIMIT) save({ courses });
         refreshTodo();
       }
-    }).catch(() => { /* keep the saved list */ });
+    }).catch(() => { coursesLoading = false; /* keep the saved list; try again on the next settings change */ });
   }
 
   // ---------- Per-item state: crossed off (x), removed from to-do (r), label (l), expiry (e, in seconds) ----------
@@ -213,12 +213,14 @@
     while (byAge.length && mscItemSize('itemState', next) > MSC_ITEM_LIMIT) delete next[byAge.shift()];
     data.itemState = next;
     save({ itemState: next });
+    if ('x' in patch || 'r' in patch) saveReminders(); // crossed-off or removed work stops reminding you
   }
 
   // ---------- Your own to-dos, split over myTodos, myTodos1 ... myTodos9 to fit the per-item limit ----------
   async function saveMyTodos(list) {
+    // Kept 60 days past their date (like crossed-off work), so "Show past-due work" and Done can still show them.
     const now = Date.now();
-    list = list.filter((t) => t.d > now);
+    list = list.filter((t) => t.d > now - 60 * DAY);
     const chunks = [[]];
     for (const t of list) {
       const cur = chunks[chunks.length - 1];
@@ -322,7 +324,7 @@
     mine: 'Your to-do', planner_note: 'To-do', wiki_page: 'Page', calendar_event: 'Event' };
 
   // ================= Dashboard =================
-  const dash = { observer: null, timer: 0, giveUp: 0 };
+  const dash = { observer: null, timer: 0, giveUp: 0, wide: false };
 
   // Called when settings load or change, and while Canvas is still drawing the dashboard.
   function dashboard() {
@@ -331,21 +333,25 @@
     mountNotes();
     mountCards();
     mountTodo();
-    if (on() && (s.cardDue || s.notes || s.todo) && !dashboardReady()) watchDashboard();
-    else stopWatching();
+    if (!(on() && (s.cardDue || s.notes || s.todo))) stopWatching();
+    else if (!dash.observer) { watchDashboard(); if (dashboardReady()) watchContainers(); }
+    else if (dash.wide && dashboardReady()) watchContainers();
   }
 
   // Are all the places we add things to on the page yet?
   function dashboardReady() {
-    const cards = !(s.cardDue || s.notes) || document.querySelector('#DashboardCard_Container .ic-DashboardCard');
+    // The grid itself is enough (someone with no course cards still has an empty grid).
+    const cards = !(s.cardDue || s.notes) || document.getElementById('DashboardCard_Container');
     const side = !s.todo || document.getElementById('right-side');
     return !!(cards && side);
   }
 
-  // Canvas draws the cards with React after the page loads, so watch for them with one observer,
-  // debounced, and switch it off as soon as everything is in place (or after 30 s).
+  // Canvas draws the cards with React after the page loads, and may redraw them later (refetch, colour or layout
+  // change), which throws our boxes away. So: watch the whole page (debounced) only until the card grid and the
+  // sidebar exist (give up after 30 s), then keep a small watcher on just those two for the life of the page.
   function watchDashboard() {
     if (dash.observer || !document.body) return;
+    dash.wide = true;
     dash.observer = new MutationObserver(() => {
       if (dash.timer) return;
       dash.timer = setTimeout(() => {
@@ -353,11 +359,22 @@
         mountNotes();
         mountCards();
         mountTodo();
-        if (dashboardReady()) stopWatching();
+        if (dash.wide && dashboardReady()) watchContainers();
       }, 250);
     });
     dash.observer.observe(document.body, { childList: true, subtree: true });
     dash.giveUp = setTimeout(stopWatching, 30000);
+  }
+
+  function watchContainers() {
+    const grid = document.getElementById('DashboardCard_Container');
+    const side = document.getElementById('right-side');
+    if (!dash.observer || (!grid && !side)) { stopWatching(); return; }
+    dash.observer.disconnect();
+    clearTimeout(dash.giveUp);
+    dash.wide = false;
+    if (grid) dash.observer.observe(grid, { childList: true, subtree: true });   // cards sit a few levels down
+    if (side) dash.observer.observe(side, { childList: true });                // the to-do is a direct child
   }
 
   function stopWatching() {
@@ -541,16 +558,20 @@
     todo.el = sec;
     todo.parts = { segTodo, segDone, add, form, status, list, more, annH, annList, annMore, preview };
 
-    // Close an open menu when clicking anywhere else.
-    document.addEventListener('click', (e) => {
-      if (todo.menuKey && !e.target.closest?.('.mscv-menu, .mscv-menu-btn')) { todo.menuKey = null; refreshTodo(); }
-    }, true);
+    // Close an open menu when clicking anywhere else. Added once, even if the list is rebuilt (power or to-do off and on).
+    if (!todo.clickBound) {
+      todo.clickBound = true;
+      document.addEventListener('click', (e) => {
+        if (todo.menuKey && !e.target.closest?.('.mscv-menu, .mscv-menu-btn')) { todo.menuKey = null; refreshTodo(); }
+      }, true);
+    }
   }
 
   function setView(view) {
     todo.view = view;
     todo.extra = 0;
     todo.menuKey = null;
+    todo.labelKey = null;
     refreshTodo();
   }
 
@@ -707,7 +728,7 @@
     title.dataset.role = 'title';
     if (it.url) title.href = it.url;
     const colour = data.courses[it.course]?.colour;
-    if (s.todoColours && colour) title.style.color = colour;
+    if (s.todoColours && colour && readableOn(colour, on() && s.dark)) title.style.color = colour;
     const line1 = el('div', 'mscv-line');
     line1.append(title);
     if (st.l) line1.append(el('span', 'mscv-label', st.l));
@@ -859,6 +880,20 @@
 
   // ================= Reminders =================
   // Saves unsubmitted work due in the next 10 days so the reminder script can show it on other sites.
+  // Course colours are picked in Canvas and can be too dark for dark mode or too pale for light mode.
+  // Contrast 3:1 or better against the to-do list's background (white, or the dark page), else normal text.
+  function readableOn(hex, dark) {
+    let m = /^#?([0-9a-f]{3,8})$/i.exec(String(hex).trim());
+    if (!m) return false;
+    if (m[1].length <= 4) m = [m[0], m[1].replace(/./g, '$&$&')]; // #abc -> #aabbcc (alpha ignored)
+    if (m[1].length < 6) return false;
+    const ch = [0, 2, 4].map((i) => parseInt(m[1].slice(i, i + 2), 16) / 255)
+      .map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+    const L = 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
+    const bg = dark ? 0.0080 : 1; // #161616 or white
+    return (Math.max(L, bg) + 0.05) / (Math.min(L, bg) + 0.05) >= 3;
+  }
+
   function saveReminders() {
     if (planner.state !== 'ok' || !on() || !s.remind) return;
     browser.storage.local.set({ remindersAt: Date.now() }).catch(() => {});
@@ -870,7 +905,8 @@
       .slice(0, 25)
       .map((it) => {
         const prev = old.get(it.url);
-        const hidden = it.submitted ? -1 : prev && prev.hidden >= 0 ? prev.hidden : 0;
+        const st = itemState(it.key);
+        const hidden = it.submitted || st.x || st.r ? -1 : prev && prev.hidden >= 0 ? prev.hidden : 0;
         return { due: it.date, title: it.title.slice(0, 90), url: it.url, hidden };
       });
     while (items.length && mscItemSize('reminders', { v: 2, items }) > MSC_ITEM_LIMIT) items = items.slice(0, -1);

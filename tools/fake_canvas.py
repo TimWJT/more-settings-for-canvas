@@ -5,7 +5,7 @@ Make a throwaway certificate with:
   openssl req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out cert.pem -days 30 -subj "/CN=127.0.0.1"
 The data is made up and dated relative to now, so "due in 3 hours" etc. always holds.
 """
-import json, ssl, sys, time
+import json, os, ssl, sys, time
 from datetime import datetime, timezone
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
@@ -95,6 +95,15 @@ DARK_PAGE = '''<!doctype html><html><head><meta charset="utf-8"><title>Dark test
 <div class="tox tox-tinymce" id="t-tox"><div class="tox-editor-header"><div class="tox-toolbar__primary" id="t-tox-bar">
  <button class="tox-tbtn" id="t-tox-btn"><svg id="t-tox-svg" width="12" height="12" viewBox="0 0 12 12"><rect width="12" height="12"/></svg> B</button></div></div></div>
 <iframe id="t-frame" src="/frame" width="300" height="80"></iframe>
+<style>.ux-btn{background:#e4e8e8;color:#2d3b45;border:1px solid #c7cdd1;padding:6px}
+.ux-row{padding:6px;border-bottom:1px solid #e8eaec} .ux-row:hover{background:#f5f5f5;color:#2d3b45}
+.ux-tile{background:rgb(74,118,178);padding:6px} .ux-accent{border-left:4px solid #0b874b;padding:4px}</style>
+<!-- Real-Canvas cases (canvas.sydney.edu.au): light-grey button, light divider, white-on-hover row,
+     a link on a course colour, a coloured accent border that must stay -->
+<button class="ux-btn" id="t-ux-btn">Join this Course</button>
+<div class="ux-row" id="t-ux-row">Row that turns light on hover</div>
+<h3 class="ux-tile" id="t-ux-tile"><a href="/courses/2" id="t-ux-tile-a">Student Canvas Guide</a></h3>
+<div class="ux-accent" id="t-ux-accent">Accent</div>
 </div></div></div></div>
 <script>setTimeout(function () {
   var d = document.createElement("div");
@@ -132,7 +141,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def api(self, obj, extra=None):
         # Real Canvas may prefix JSON with while(1); - the add-on must cope with it.
-        self.send('while(1);' + json.dumps(obj), extra=extra)
+        prefix = '' if os.environ.get('FAKE_NO_PREFIX') else 'while(1);'
+        self.send(prefix + json.dumps(obj), extra=extra)
 
     def do_GET(self):
         u = urlparse(self.path)
@@ -163,6 +173,46 @@ class Handler(BaseHTTPRequestHandler):
             return self.api({'custom_colors': {'course_101': '#e4202e', 'course_202': '#2b7abc'}})
         if u.path == '/api/v1/courses/101/assignments/11':
             return self.api({'description': '<p>Write <b>500</b> words.</p><script>alert(1)</script>'})
+        # Course file downloader. Course 101 lets you list its files (2 pages); course 202 refuses the list
+        # (like a student when the Files tab is hidden), so the add-on must look each file up on its own.
+        if u.path in ('/api/v1/courses/101', '/api/v1/courses/202'):
+            cid = u.path.rsplit('/', 1)[1]
+            return self.api({'id': int(cid), 'course_code': 'COMP1001 2026 S2' if cid == '101' else 'MATH2002'})
+        if u.path in ('/api/v1/courses/101/modules', '/api/v1/courses/202/modules'):
+            # Module 2 leaves out "items" (as Canvas does for big modules); its items come from their own list.
+            # The page-2 link points back at page 1 to prove the loop can't spin forever.
+            mods = [{'id': 1, 'name': 'Week 1', 'position': 1, 'items': [
+                        {'id': 11, 'type': 'File', 'content_id': 501, 'title': 'Lecture 1'},
+                        {'id': 12, 'type': 'Page', 'content_id': 9, 'title': 'Read me'}]},
+                    {'id': 2, 'name': 'Week 2', 'position': 2}]
+            if q.get('page') == ['2']:
+                return self.api([], {'Link': f'<https://127.0.0.1:8443{u.path}?page=2>; rel="next"'})
+            return self.api(mods, {'Link': f'<https://127.0.0.1:8443{u.path}?page=2>; rel="next"'})
+        if u.path.endswith('/modules/2/items'):
+            return self.api([{'id': 21, 'type': 'File', 'content_id': 502, 'title': 'Tutorial 2'},
+                             {'id': 22, 'type': 'File', 'content_id': 503, 'title': 'Locked file'}])
+        files = {501: {'id': 501, 'display_name': 'Lecture 1.pdf', 'filename': 'lecture1.pdf', 'size': 2000000,
+                       'url': 'https://127.0.0.1:8443/files/501/download', 'content-type': 'application/pdf'},
+                 502: {'id': 502, 'display_name': 'Tutorial 2', 'filename': 'tut2.docx', 'size': 30000,
+                       'url': 'https://127.0.0.1:8443/files/502/download'},
+                 503: {'id': 503, 'display_name': 'Locked file.pdf', 'filename': 'x.pdf', 'size': 1,
+                       'locked_for_user': True}}
+        if u.path == '/api/v1/courses/101/files':
+            self.server.file_calls = getattr(self.server, 'file_calls', 0) + 1
+            if q.get('page') == ['2']:
+                return self.api([files[503]])
+            return self.api([files[501], files[502]], {'Link': '<https://127.0.0.1:8443/api/v1/courses/101/files?page=2>; rel="next"'})
+        if u.path == '/api/v1/courses/202/files':
+            self.send_response(403)
+            self.end_headers()
+            return
+        if u.path.startswith('/api/v1/courses/') and '/files/' in u.path:
+            self.server.single_calls = getattr(self.server, 'single_calls', 0) + 1
+            fid = int(u.path.rsplit('/', 1)[1])
+            return self.api(files[fid]) if fid in files else self.send_error(404)
+        if u.path == '/api/v1/fake/counts':
+            return self.send(json.dumps({'list': getattr(self.server, 'file_calls', 0),
+                                         'single': getattr(self.server, 'single_calls', 0)}))
         self.send_response(404)
         self.end_headers()
 

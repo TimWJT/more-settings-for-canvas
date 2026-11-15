@@ -185,6 +185,17 @@ try:
           sorted(titles) == sorted(["Week 5 quiz", "Essay draft", "Lab 1"]) and hidden.get("Lab 1") == -1, json.dumps(hidden))
     check("reminder urls are absolute", all(r["url"].startswith(FAKE + "/courses/") for r in rem.get("items", [])))
 
+    # Canvas's React may redraw the card grid or the sidebar later; our parts must come back (also after 30 s).
+    time.sleep(31)
+    d.execute_script("""const c = document.getElementById('DashboardCard_Container');
+      const copy = c.cloneNode(true); copy.querySelectorAll('.mscv-due').forEach((x) => x.remove());
+      c.replaceChildren(...copy.childNodes);
+      document.getElementById('mscv-todo').remove();""")
+    time.sleep(1)
+    redraw = d.execute_script("""return { cards: [...document.querySelectorAll('.ic-DashboardCard')].map((c) => !!c.querySelector('.mscv-due li, .mscv-due-none')),
+      todo: !!document.getElementById('mscv-todo') }""")
+    check("due boxes and to-do come back after a redraw 30 s later", all(redraw["cards"]) and len(redraw["cards"]) == 2 and redraw["todo"], json.dumps(redraw))
+
     # Cross off from a card, live options
     d.execute_script("document.querySelector('.ic-DashboardCard .mscv-due-when').click()")
     time.sleep(0.6)
@@ -306,7 +317,7 @@ try:
       function info(e) {
         if (!e) return null;
         const cs = e.ownerDocument.defaultView.getComputedStyle(e);
-        return { bg: cs.backgroundColor, color: cs.color, fill: cs.fill, filter: cs.filter, mark: e.getAttribute('data-mscv-rc'),
+        return { bg: cs.backgroundColor, color: cs.color, fill: cs.fill, filter: cs.filter, mark: e.getAttribute('data-mscv-rc'), bb: cs.borderBottomColor, bl: cs.borderLeftColor,
                  style: e.getAttribute('style'), bgLum: lum(effBg(e)), contrast: ratio(parse(cs.color), effBg(e)) };
       }
       const out = {};
@@ -318,7 +329,7 @@ try:
       return out;"""
     IDS = ["t-h1", "t-instui", "t-instui-text", "t-card", "t-hero", "t-card-title", "t-red", "t-grey", "t-label",
            "t-inline", "t-inline-p", "t-pale", "t-img", "t-fc-view", "t-fc-td", "t-fc-event", "t-tox-bar", "t-tox-btn", "t-tox-svg",
-           "t-later", "content"]
+           "t-later", "content", "t-ux-btn", "t-ux-row", "t-ux-tile", "t-ux-tile-a", "t-ux-accent"]
     probe = lambda: d.execute_script(PROBE, IDS)
     d.get(FAKE + "/darktest")
     time.sleep(2)
@@ -328,24 +339,34 @@ try:
     dk = probe()
     d.save_screenshot(os.path.join(OUT, "v2-darktest-dark.png"))
     dark_now = lambda k: dk[k] and dk[k]["bgLum"] < 0.05
-    surfaces = ["t-instui", "t-card", "t-inline", "t-fc-view", "t-tox-bar", "t-grey", "t-later", "content", "frameBody"]
+    surfaces = ["t-instui", "t-card", "t-inline", "t-fc-view", "t-tox-bar", "t-grey", "t-later", "content", "frameBody", "t-ux-btn"]
     check("dark: white surfaces became dark (incl. hashed class, inline white, .fc, .tox, iframe, added later)",
           all(dark_now(k) for k in surfaces), json.dumps({k: dk[k] and dk[k]["bg"] for k in surfaces}))
-    texts = ["t-h1", "t-instui-text", "t-inline-p", "t-later", "t-grey", "t-tox-btn", "t-fc-td", "frameP"]
+    texts = ["t-h1", "t-instui-text", "t-inline-p", "t-later", "t-grey", "t-tox-btn", "t-fc-td", "frameP", "t-ux-btn", "t-ux-tile-a"]
     check("dark: main text readable (contrast >= 4.5)", all(dk[k] and dk[k]["contrast"] >= 4.5 for k in texts),
           json.dumps({k: dk[k] and round(dk[k]["contrast"], 2) for k in texts}))
     check("dark: TinyMCE icon readable", dk["t-tox-svg"]["fill"] == "rgb(236, 236, 236)", dk["t-tox-svg"]["fill"])
     same = [("t-hero", "bg"), ("t-card-title", "color"), ("t-red", "bg"), ("t-red", "color"), ("t-label", "bg"),
-            ("t-label", "color"), ("t-fc-event", "bg"), ("t-fc-event", "color"), ("t-pale", "bg")]
+            ("t-label", "color"), ("t-fc-event", "bg"), ("t-fc-event", "color"), ("t-pale", "bg"),
+            ("t-ux-tile", "bg"), ("t-ux-accent", "bl")]
     check("dark: course colour, red button, label, event and pale tint exactly unchanged",
           all(dk[k][p] == light[k][p] for k, p in same), json.dumps({f"{k}.{p}": [light[k][p], dk[k][p]] for k, p in same}))
     check("dark: image untouched", dk["t-img"]["filter"] == "none" and dk["t-img"]["mark"] is None and dk["t-img"]["style"] is None,
           json.dumps(dk["t-img"]))
+    lumof = lambda t: d.execute_script("const m = arguments[0].match(/[\d.]+/g).map(Number); const L = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }; return 0.2126 * L(m[0]) + 0.7152 * L(m[1]) + 0.0722 * L(m[2]);", t)
+    check("dark: light grey dividers and button outlines turn dark", lumof(dk["t-ux-row"]["bb"]) < 0.1 and lumof(dk["t-ux-btn"]["bb"]) < 0.1,
+          f'{dk["t-ux-row"]["bb"]} {dk["t-ux-btn"]["bb"]}')
+    from selenium.webdriver.common.action_chains import ActionChains
+    ActionChains(d).move_to_element(d.find_element(By.ID, "t-ux-row")).perform()
+    time.sleep(0.3)
+    hv = d.execute_script("const e = document.getElementById('t-ux-row'), c = getComputedStyle(e); return [e.matches(':hover'), c.backgroundColor, c.color, e.getAttribute('data-mscv-hover')]")
+    check("dark: a row that turns white on hover stays dark and readable", hv[0] and lumof(hv[1]) < 0.1 and lumof(hv[2]) > 0.6, str(hv))
+    ActionChains(d).move_to_element(d.find_element(By.ID, "t-h1")).perform()
     sync_set({"dark": False})
     time.sleep(0.8)
     back = probe()
     diff = {k: [light[k], back[k]] for k in IDS + ["frameP", "frameBody"]
-            if any(light[k][p] != back[k][p] for p in ("bg", "color", "fill", "filter"))}
+            if any(light[k][p] != back[k][p] for p in ("bg", "color", "fill", "filter", "bb", "bl"))}
     check("dark off restores the original colours exactly", not diff and back["marks"] == 0,
           json.dumps(diff)[:600] + f" marks={back['marks']}")
     sync_set({"dark": True})
@@ -363,6 +384,14 @@ try:
         check(f"first dark pass finished on {path}", bool(t[0]), str(t))
     big = d.execute_script("const r = [...document.querySelectorAll('[class$=\"-row\"] > div')].slice(0, 50); return r.every(e => getComputedStyle(e).backgroundColor === 'rgb(30, 30, 30)')")
     check("big page: inline white rows recoloured", big)
+    # A burst of 600 separate inserts (more than the queue holds) must still all be recoloured.
+    d.execute_script("""const rows = [...document.querySelectorAll('[class$="-row"]')];
+      for (let i = 0; i < 600; i++) { const x = document.createElement('div'); x.className = 'burst';
+        x.style.cssText = 'background:#fff;color:#333'; x.textContent = 'burst ' + i; rows[i].append(x); }""")
+    time.sleep(3)
+    burst = d.execute_script("""const b = [...document.querySelectorAll('.burst')];
+      return [b.length, b.filter((e) => getComputedStyle(e).backgroundColor !== 'rgb(30, 30, 30)').length]""")
+    check("big page: 600-node burst all recoloured", burst == [600, 0], str(burst))
     d.execute_script("localStorage.removeItem('mscv-dark-timing')")
     sync_set({"remind": True})
 
@@ -414,6 +443,28 @@ try:
     r = d.execute_async_script("""const done = arguments[arguments.length-1];
       browser.runtime.sendMessage({type:'download', courseId:'12a', files:[]}).then(x => done(JSON.stringify(x)), e => done('ERR ' + e));""")
     check("downloader: bad course id refused", '"queued":0' in r, r)
+
+    # Course scan against the fake API (while(1); prefix, paging, a module without items, a looping next link).
+    d.switch_to.window(web_handle)
+    d.get(FAKE + "/courses/101")
+    time.sleep(0.5)
+    d.switch_to.window(dl)
+    SCAN = """const done = arguments[arguments.length-1];
+      (async () => {
+        const [tab] = await browser.tabs.query({ url: 'https://127.0.0.1/*' });
+        const [res] = await browser.scripting.executeScript({ target: { tabId: tab.id }, world: 'ISOLATED', func: scanCourse, args: [arguments[0]] });
+        const counts = await (await fetch('https://127.0.0.1:8443/api/v1/fake/counts')).json();
+        return JSON.stringify({ res: res.result, counts });
+      })().then(done, (e) => done(JSON.stringify({ err: String(e) })));"""
+    want_files = [["Week 1", "Lecture 1.pdf", 2000000, False], ["Week 2", "Tutorial 2.docx", 30000, False],
+                  ["Week 2", "Locked file.pdf", 1, True]]
+    flat = lambda res: [[m["name"], f["name"], f["size"], f["locked"]] for m in res.get("modules", []) for f in m["files"]]
+    a = json.loads(d.execute_async_script(SCAN, "101"))
+    check("downloader scan: course with a file list", a.get("res", {}).get("code") == "COMP1001" and flat(a["res"]) == want_files
+          and a["counts"]["single"] == 0, json.dumps(a)[:500])
+    b = json.loads(d.execute_async_script(SCAN, "202"))
+    check("downloader scan: file list refused -> one lookup per file", flat(b.get("res", {})) == want_files
+          and b["counts"]["single"] == 3, json.dumps(b)[:500])
     d.switch_to.window(web_handle)
 
     errs = chrome("return window.__errs")
@@ -423,3 +474,5 @@ finally:
     print(f"\n{passed}/{len(results)} passed")
     d.quit()
     server.terminate()
+    server.wait(timeout=5)
+sys.exit(0 if results and all(ok for _, ok in results) else 1)

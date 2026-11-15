@@ -11,8 +11,14 @@
 
   function check() {
     if (!s) return;
-    // Canvas itself (including the saved extra address) shows its own to-do list instead.
-    const skip = s.on === false || !s.remind || location.hostname === s.host || mscIsBuiltInHost(location.hostname);
+    // Canvas itself (the saved extra address loads this script too) shows its own to-do list, and canvas.js draws the
+    // example card there, so leave the card alone instead of clearing it.
+    if (location.hostname === s.host || mscIsBuiltInHost(location.hostname)) {
+      if (lastKey && lastKey !== '[]') mscReminderUI.clear();   // only what this script drew before the host changed
+      lastKey = null;
+      return;
+    }
+    const skip = s.on === false || !s.remind;
     const items = skip ? [] : mscReminderUI.pick(s.reminders?.v === 2 ? s.reminders.items : []);
     const now = Date.now();
     const cards = items.map((r) => ({
@@ -47,9 +53,14 @@
   });
 
   // Stop the minute timer while the page sits in the back/forward cache.
-  window.addEventListener('pagehide', () => { clearInterval(timer); timer = 0; });
-  window.addEventListener('pageshow', (e) => { if (e.persisted && s && !timer) { check(); timer = setInterval(check, 60e3); } });
+  // Left within the first 2 s: the first start is cancelled too, and runs when you come back.
+  window.addEventListener('pagehide', () => { clearInterval(timer); timer = 0; clearTimeout(startTimer); startTimer = 0; });
+  window.addEventListener('pageshow', (e) => {
+    if (!e.persisted) return;
+    if (!s) { start(); return; }
+    if (!timer) { check(); timer = setInterval(check, 60e3); }
+  });
 
   // document_idle runs after the page has loaded (or nearly); wait 2 s more so we never slow the page down.
-  setTimeout(start, 2000);
+  let startTimer = setTimeout(start, 2000);
 })();

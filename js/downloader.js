@@ -27,7 +27,10 @@ async function refresh() {
   if (scanning === id) return; // same course as before, so keep your ticks
   scanning = id;
   course = null;
-  init(tab, id).catch((e) => setStatus("Error: " + e.message));
+  init(tab, id).catch((e) => {
+    if (scanning === id) scanning = undefined; // so reloading the page or coming back tries again
+    setStatus("Error: " + e.message);
+  });
 }
 
 async function init(tab, courseId) {
@@ -45,7 +48,8 @@ async function init(tab, courseId) {
     func: scanCourse,
     args: [m[1]],
   });
-  if (res.result?.error) throw new Error(res.result.error);
+  if (!res?.result) throw new Error("the page closed or changed while reading it");
+  if (res.result.error) throw new Error(res.result.error);
   if (scanning !== courseId) return; // you switched tabs while it was scanning
   course = res.result;
 
@@ -56,39 +60,68 @@ async function init(tab, courseId) {
 
 // Runs inside the Canvas tab (as a content script), so the requests use your Canvas login.
 async function scanCourse(courseId) {
-  const base = location.origin + "/api/v1";
+  const origin = location.origin;
+  const base = origin + "/api/v1";
+  // Canvas starts JSON with "while(1);" when you're logged in with a cookie; strip it before parsing.
+  async function getJson(url) {
+    const r = await fetch(url, { credentials: "same-origin", headers: { Accept: "application/json" } });
+    if (!r.ok) { const e = new Error(r.status + " on " + new URL(url).pathname); e.status = r.status; throw e; }
+    return { body: JSON.parse((await r.text()).replace(/^while\(1\);/, "")), link: r.headers.get("Link") };
+  }
+  // Next page from the Link header, only if it stays on this Canvas site.
+  function nextLink(header) {
+    for (const part of (header || "").split(",")) {
+      const m = part.match(/<([^>]+)>\s*;\s*rel="next"/);
+      if (!m) continue;
+      try { const u = new URL(m[1], origin); if (u.origin === origin) return u.href; } catch { /* bad link */ }
+    }
+    return null;
+  }
   async function getAll(url) {
     const out = [];
-    while (url) {
-      const r = await fetch(url, { headers: { Accept: "application/json" } });
-      if (!r.ok) throw new Error(r.status + " on " + url);
-      out.push(...(await r.json()));
-      const next = (r.headers.get("Link") || "").match(/<([^>]+)>;\s*rel="next"/);
-      url = next ? next[1] : null;
+    const seen = new Set();
+    for (let page = 0; url && page < 50 && !seen.has(url); page++) {
+      seen.add(url);
+      const { body, link } = await getJson(url);
+      if (!Array.isArray(body)) throw new Error("Unexpected reply from Canvas");
+      out.push(...body);
+      url = nextLink(link);
     }
     return out;
   }
   try {
-    const info = await (await fetch(`${base}/courses/${courseId}`)).json();
+    const info = (await getJson(`${base}/courses/${courseId}`)).body || {};
     const code = (info.course_code || info.name || "Course " + courseId).match(/[A-Z]{2,5}\d{3,5}/)?.[0]
       || info.course_code || "Course " + courseId;
 
     const mods = await getAll(`${base}/courses/${courseId}/modules?include[]=items&per_page=100`);
     for (const mod of mods) {
-      if (!mod.items) mod.items = await getAll(`${base}/courses/${courseId}/modules/${mod.id}/items?per_page=100`);
+      if (!Array.isArray(mod.items)) mod.items = await getAll(`${base}/courses/${courseId}/modules/${mod.id}/items?per_page=100`);
     }
 
-    // Look up each file (download link, size, lock state), 6 at a time.
     const jobs = [];
     for (const mod of mods) for (const it of mod.items) if (it.type === "File") jobs.push(it);
+
+    // One paged list of the course's files (link, size, lock state) instead of one request per file.
+    // Students often can't list a course's files (Files tab hidden), so that may fail; then look each one up.
+    const byId = new Map();
+    if (jobs.length) {
+      try {
+        for (const f of await getAll(`${base}/courses/${courseId}/files?per_page=100`)) byId.set(String(f.id), f);
+      } catch { /* not allowed: fall back below */ }
+    }
     const fileInfo = {};
+    const missing = [];
+    for (const it of jobs) {
+      const f = byId.get(String(it.content_id));
+      if (f) fileInfo[it.id] = f; else missing.push(it);
+    }
     let i = 0;
     await Promise.all(Array.from({ length: 6 }, async () => {
-      while (i < jobs.length) {
-        const it = jobs[i++];
+      while (i < missing.length) {
+        const it = missing[i++];
         try {
-          const r = await fetch(`${base}/courses/${courseId}/files/${it.content_id}`);
-          fileInfo[it.id] = r.ok ? await r.json() : { locked_for_user: true };
+          fileInfo[it.id] = (await getJson(`${base}/courses/${courseId}/files/${it.content_id}`)).body;
         } catch { fileInfo[it.id] = { locked_for_user: true }; }
       }
     }));
@@ -96,7 +129,10 @@ async function scanCourse(courseId) {
     // Canvas display names can drop the extension ("Tutorial 02 Solution"), so take it from the real filename or type.
     function withExtension(name, f) {
       if (/\.[a-z0-9]{2,5}$/i.test(name)) return name;
-      const fromFile = decodeURIComponent(f.filename || "").match(/\.[a-z0-9]{2,5}$/i)?.[0];
+      // A stray % in the name (100%_notes.pdf) can't be decoded: use the name as it is then.
+      let raw = f.filename || "";
+      try { raw = decodeURIComponent(raw); } catch { /* keep raw */ }
+      const fromFile = raw.match(/\.[a-z0-9]{2,5}$/i)?.[0];
       const types = { "application/pdf": ".pdf", "application/zip": ".zip", "video/mp4": ".mp4",
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
         "application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx" };
@@ -251,8 +287,12 @@ async function download() {
 }
 
 // Windows-safe file and folder names.
+// Long names are shortened before the extension, so "….pdf" stays a PDF.
 function clean(s) {
-  return String(s).replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_").replace(/[. ]+$/, "").trim().slice(0, 120) || "file";
+  const safe = String(s).replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_").trim();
+  const ext = safe.match(/\.[a-z0-9]{1,5}$/i)?.[0] || "";
+  const stem = safe.slice(0, safe.length - ext.length).slice(0, 120 - ext.length).replace(/[. ]+$/, "");
+  return ((stem + ext).replace(/[. ]+$/, "").trim()) || "file";
 }
 function pad(n) { return String(n ?? 0).padStart(2, "0"); }
 function fmtSize(b) {

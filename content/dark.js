@@ -4,7 +4,8 @@
 // saturated colours (course colours, brand buttons, labels), pictures and anything with a background image are left
 // exactly as they are. Every change is an inline style marked with data-mscv-rc, so turning dark mode off undoes it.
 // Speed (see Browser Extensions/DESIGN.md): one first pass in idle-time slices of ~5 ms, then a MutationObserver that
-// only queues added nodes (capped) and runs ~200 ms later. Our own style changes don't trigger it (it only watches
+// only queues added nodes (merged into shared parents when there are too many) and runs ~200 ms later. Background
+// changes are written at the end of each slice, not between reads. Our own style changes don't trigger it (it only watches
 // added nodes). Same-origin iframes with a light page get a small dark stylesheet; cross-origin ones are left alone.
 // "var" + reuse: this file can be loaded twice on the extra Canvas address (see settings.js).
 var mscDark = globalThis.mscDark || (() => {
@@ -12,6 +13,7 @@ var mscDark = globalThis.mscDark || (() => {
   const root = document.documentElement;
   const ATTR = 'data-mscv-dark';
   const MARK = 'data-mscv-rc';
+  const HOVER = 'data-mscv-hover';
   const FRAME_STYLE = 'mscv-dark-frame';
   const HTML_NS = 'http://www.w3.org/1999/xhtml';
   const SKIP = new Set(['IMG', 'PICTURE', 'VIDEO', 'AUDIO', 'CANVAS', 'IFRAME', 'FRAME', 'OBJECT', 'EMBED', 'SCRIPT',
@@ -28,7 +30,9 @@ var mscDark = globalThis.mscDark || (() => {
   let bgCache = new Map(); // element -> effective background [r,g,b] (or null = unknown), for one run
   let idleId = 0;
   let timer = 0;
-  let full = false;        // queue overflowed: check the whole page again
+  let pendingBg = [];      // elements found this slice that get a dark background
+  let pendingBorders = []; // [element, property] border colours to darken, written with the backgrounds
+  const afterHover = new Set(); // hovered when the pass reached them: checked again once the pointer leaves
   const saved = new WeakMap();   // element -> original inline values we replaced
   const frames = new WeakSet();  // iframes we listen to for (re)loads
   let pal = null;
@@ -56,15 +60,22 @@ var mscDark = globalThis.mscDark || (() => {
     return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
   }
   // White or a light grey, not a pale tint (pale yellow/blue state colours keep their meaning).
-  const nearWhite = (c) => c[3] > 0.5 && chroma(c) <= 0.06 && lum(c) > 0.85;
+  // lum 0.7 is about #dadada: Canvas's light-grey buttons and panels (e.g. #e4e8e8) count, mid greys don't.
+  const nearWhite = (c) => c[3] > 0.5 && chroma(c) <= 0.06 && lum(c) > 0.7;
   // Text we may lighten: greyish (incl. Canvas's dark blue-grey) or almost black. Coloured text keeps its colour.
   const greyText = (c) => chroma(c) <= 0.25 || lum(c) < 0.03;
+  // A light grey line (Canvas's #c7cdd1, #e8eaec dividers and input outlines); coloured lines keep their colour.
+  const lightLine = (c) => c && c[3] > 0.3 && chroma(c) <= 0.08 && lum(c) > 0.4;
+  // A real colour (course colour, brand button, label) that text sits on.
+  const coloured = (c) => chroma(c) > 0.15 && lum(c) < 0.6;
+  const SIDES = ['top', 'right', 'bottom', 'left'];
+  const PROPS = ['background-color', 'color', ...SIDES.map((s) => `border-${s}-color`)];
 
   function readPalette() {
     const cs = getComputedStyle(root);
     const get = (name, fallback) => hex(cs.getPropertyValue(name)) || hex(fallback);
     return { page: get('--msc-page', '#161616'), surface: get('--msc-surface', '#1e1e1e'),
-      text: get('--msc-text', '#ececec'), link: get('--msc-link', '#7cc4ff') };
+      text: get('--msc-text', '#ececec'), link: get('--msc-link', '#7cc4ff'), muted: get('--msc-muted', '#a9a9a9') };
   }
 
   // ---------- Recolouring one element ----------
@@ -77,7 +88,7 @@ var mscDark = globalThis.mscDark || (() => {
     remember(el, prop);
     el.style.setProperty(prop, value, 'important');
     const mark = el.getAttribute(MARK) || '';
-    const letter = prop === 'color' ? 'c' : 'b';
+    const letter = prop === 'color' ? 'c' : prop === 'background-color' ? 'b' : 'r';
     if (!mark.includes(letter)) el.setAttribute(MARK, mark + letter);
     stats.changed++;
   }
@@ -99,6 +110,12 @@ var mscDark = globalThis.mscDark || (() => {
 
   function check(el) {
     stats.seen++;
+    // Hovered and already given our dark hover colour: what we'd read now is that, not its normal colour.
+    // Look at it again once the pointer or focus has left.
+    if ((el.getAttribute(HOVER) || '').includes('b') && el.matches(':hover, :focus-within, :active')) {
+      afterHover.add(el);
+      return;
+    }
     const cs = getComputedStyle(el);
     let bg;
     if (cs.backgroundImage !== 'none') {
@@ -106,7 +123,7 @@ var mscDark = globalThis.mscDark || (() => {
     } else {
       const c = parse(cs.backgroundColor);
       if (c && nearWhite(c)) {
-        setInline(el, 'background-color', 'var(--msc-surface)');
+        pendingBg.push(el);   // written at the end of the slice, so the next reads don't each pay for a restyle
         bg = pal.surface;
       } else {
         bg = c && c[3] > 0.5 ? c : backgroundOf(el.parentElement);
@@ -114,9 +131,27 @@ var mscDark = globalThis.mscDark || (() => {
     }
     bgCache.set(el, bg);
     if (!bg) return;
+    const dark = lum(bg) < 0.2;
+    // Light grey borders on a dark surface glare; give them the dark border colour, side by side.
+    if (dark) {
+      for (const side of SIDES) {
+        const style = cs.getPropertyValue(`border-${side}-style`);
+        if (style === 'none' || style === 'hidden' || !parseFloat(cs.getPropertyValue(`border-${side}-width`))) continue;
+        if (lightLine(parse(cs.getPropertyValue(`border-${side}-color`)))) pendingBorders.push([el, `border-${side}-color`]);
+      }
+    }
     const fg = parse(cs.color);
-    if (fg && fg[3] > 0.3 && greyText(fg) && contrast(fg, bg) < 3 && lum(bg) < 0.2) {
-      setInline(el, 'color', el.localName === 'a' ? 'var(--msc-link)' : 'var(--msc-text)');
+    if (!fg || fg[3] <= 0.3) return;
+    const ratio = contrast(fg, bg);
+    if (dark && greyText(fg) && ratio < 4.5) {
+      // Unreadable text gets the main text colour; faint-but-readable grey keeps its "secondary" look, just lighter.
+      const link = el.localName === 'a';
+      const want = link ? 'link' : ratio < 3 ? 'text' : 'muted';
+      setInline(el, 'color', contrast(pal[want], bg) >= 4.5 ? `var(--msc-${want})` : 'var(--msc-text)');
+    } else if (ratio < 3 && coloured(bg)) {
+      // Text on a course colour or brand colour that our link/text colour made hard to read: white or near-black,
+      // whichever reads better on that colour.
+      setInline(el, 'color', contrast([255, 255, 255], bg) >= contrast(pal.page, bg) ? 'var(--msc-white, #fff)' : 'var(--msc-page)');
     }
   }
 
@@ -184,14 +219,13 @@ a:not([style*="color"]) { color: var(--msc-link); }`;
     if (!active) return;
     const start = performance.now();
     const end = start + SLICE_MS;
-    if (full) { full = false; roots = [document.body]; walker = null; }
     let n = 0;
     while (true) {
       if (!walker) {
         const next = roots.shift();
         if (!next) break;
         if (!next.isConnected || next.nodeType !== 1) continue;
-        if (next.closest(OWN) || next.closest('[contenteditable=""], [contenteditable="true"]')) continue;
+        if (next.closest(OWN) || next.isContentEditable) continue; // any editor, also contenteditable="plaintext-only"
         if (accept(next) !== NodeFilter.FILTER_ACCEPT) continue;
         walker = document.createTreeWalker(next, NodeFilter.SHOW_ELEMENT, accept);
         check(next);
@@ -201,6 +235,10 @@ a:not([style*="color"]) { color: var(--msc-link); }`;
       check(el);
       if ((++n & 7) === 0 && performance.now() > end) break;
     }
+    for (const el of pendingBg) setInline(el, 'background-color', 'var(--msc-surface)');
+    for (const [el, prop] of pendingBorders) setInline(el, prop, 'var(--msc-border)');
+    pendingBg = [];
+    pendingBorders = [];
     const took = performance.now() - start;
     stats.ms += took;
     stats.slices++;
@@ -213,15 +251,33 @@ a:not([style*="color"]) { color: var(--msc-link); }`;
     }
   }
 
+  // Drops queued nodes that are gone or inside another queued node (walking that one covers them).
+  function compact() {
+    const set = new Set(roots);
+    roots = roots.filter((node) => {
+      if (!node.isConnected) return false;
+      for (let p = node.parentElement; p; p = p.parentElement) if (set.has(p)) return false;
+      return true;
+    });
+  }
+
   function onMutations(records) {
     for (const r of records) {
       for (const node of r.addedNodes) {
         if (node.nodeType !== 1) continue;
-        if (roots.length >= QUEUE_CAP) { full = true; roots = []; break; }
+        if (roots.length >= QUEUE_CAP) {
+          compact();
+          // Still too many separate places: merge them into their closest shared parents, a level at a time.
+          // The walk already in progress is kept; nothing already checked is thrown away.
+          while (roots.length >= QUEUE_CAP / 2) {
+            roots = [...new Set(roots.map((x) => x.parentElement || x))];
+            compact();
+          }
+        }
         roots.push(node);
       }
     }
-    if (!timer && (roots.length || full)) timer = setTimeout(() => { timer = 0; schedule(); }, 200);
+    if (!timer && roots.length) timer = setTimeout(() => { timer = 0; schedule(); }, 200);
   }
 
   function start() {
@@ -243,11 +299,11 @@ a:not([style*="color"]) { color: var(--msc-link); }`;
     idleId = timer = 0;
     roots = [];
     walker = null;
-    full = false;
+    pendingBg = [];
     bgCache = new Map();
     for (const el of document.querySelectorAll(`[${MARK}]`)) {
       const s = saved.get(el) || {};
-      for (const prop of ['background-color', 'color']) {
+      for (const prop of PROPS) {
         if (!(prop in s)) continue;
         // Only if the page hasn't replaced our value since.
         if (el.style.getPropertyValue(prop).startsWith('var(--msc-')) {
@@ -260,11 +316,53 @@ a:not([style*="color"]) { color: var(--msc-link); }`;
       el.removeAttribute(MARK);
       saved.delete(el);
     }
+    for (const el of document.querySelectorAll(`[${HOVER}]`)) el.removeAttribute(HOVER);
     unstyleFrames();
   }
 
+  // ---------- Hover and focus ----------
+  // A pass can't see :hover/:focus colours, and Canvas has many buttons, menu items and rows that turn white or
+  // light grey only then. So when the pointer or focus reaches something, look at it (and a few parents) in that
+  // state, and if it went light, tag it; canvas.css gives tagged elements a dark hover/focus colour instead.
+  // Runs before the browser paints the hover, so there's no white flash, and each element is only tagged once.
+  function hoverCheck(el) {
+    if (el.hasAttribute(HOVER) || el === document.body || accept(el) !== NodeFilter.FILTER_ACCEPT) return;
+    if ((el.getAttribute(MARK) || '').includes('b')) return;   // our inline background already wins over :hover
+    const cs = getComputedStyle(el);
+    if (cs.backgroundImage !== 'none') return;
+    const c = parse(cs.backgroundColor);
+    if (!c || !nearWhite(c)) return;
+    const fg = parse(cs.color);
+    el.setAttribute(HOVER, fg && greyText(fg) && lum(fg) < 0.3 ? 'b c' : 'b');
+  }
+  function onPointer(e) {
+    if (!active) return;
+    let el = e.target;
+    for (let i = 0; i < 4 && el && el.nodeType === 1 && el !== root; i++, el = el.parentElement) hoverCheck(el);
+  }
+  document.addEventListener('mouseover', onPointer, { capture: true, passive: true });
+  function releaseHover() {
+    if (!afterHover.size) return;
+    for (const el of afterHover) {
+      if (el.isConnected && el.matches(':hover, :focus-within, :active')) continue;
+      afterHover.delete(el);
+      if (active && el.isConnected) roots.push(el);
+    }
+    if (active && !timer && roots.length) timer = setTimeout(() => { timer = 0; schedule(); }, 200);
+  }
+  document.addEventListener('mouseout', releaseHover, { capture: true, passive: true });
+  document.addEventListener('focusout', releaseHover, { capture: true, passive: true });
+  document.addEventListener('focusin', onPointer, { capture: true, passive: true });
+
   // Turns dark mode on or off, live. Safe to call any number of times, also before <body> exists.
-  function set(on) {
+  // High contrast mode (forced colours) picks its own colours; inline !important colours would fight it.
+  const forced = matchMedia('(forced-colors: active)');
+  let wanted = false;
+  forced.addEventListener?.('change', () => set(wanted));
+
+  function set(want) {
+    wanted = want;
+    const on = want && !forced.matches;
     root.toggleAttribute(ATTR, on);
     if (on === active) return;
     active = on;

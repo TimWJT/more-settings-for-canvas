@@ -51,7 +51,14 @@ async function migrate() {
 const EXTRA_ID = 'extra-canvas';
 
 // Makes the registered scripts match the saved address (or removes them). Safe to call any number of times.
-async function syncExtraHost() {
+// Runs one at a time: saving the address and granting access fire together, and two overlapping runs
+// could both register (duplicate id) or one could remove what the other just added.
+let syncing = Promise.resolve();
+function syncExtraHost() {
+  syncing = syncing.then(syncExtraHostNow, syncExtraHostNow);
+  return syncing;
+}
+async function syncExtraHostNow() {
   const { host } = await browser.storage.sync.get({ host: '' });
   const clean = mscCleanHost(host);
   let wanted = null;

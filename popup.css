@@ -5,7 +5,7 @@
   --input: #ffffff14;
   --input-hover: #ffffff22;
   --text: #ececec;
-  --muted: #a8a8a8;
+  --muted: #c4c4c4;        /* 4.5:1 even on the reddest part of the header wash (#a8a8a8 was 3.4:1 there) */
   --line: #ffffff10;
   --accent: #8dd28d;       /* switches, checkboxes */
   --accent-hover: #a3dca3;

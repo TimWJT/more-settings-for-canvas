@@ -6,7 +6,8 @@ Clean-room rewrite, built 2026-11-12 from the feature spec, Canvas's public API 
 
 - `node --check` passes on every JS file. `npx web-ext lint`: 0 errors, 0 notices, 2 warnings (the same
   `data_collection_permissions` vs `strict_min_version 128` warnings as the other add-ons).
-- `tools/test_canvas.py`: **57/57 checks pass** (re-run 2026-11-12 after the new dark mode). It runs `tools/fake_canvas.py`, a fake Canvas at
+- `tools/test_canvas.py`: **63/63 checks pass** (re-run 2026-11-12 after the audit fixes and dark-mode work below; needs
+  `uv run --no-project --with selenium python tools/test_canvas.py ...`, Selenium isn't installed globally). It runs `tools/fake_canvas.py`, a fake Canvas at
   `https://127.0.0.1:8443` (self-signed certificate) with made-up planner/courses/colours data, and saves
   `127.0.0.1` as the extra Canvas address, so the whole dashboard runs against real API-shaped replies:
   - Popup: renders the 3 tabs, switches and slider save to `storage.sync`, power button off/on with the off bar.
@@ -38,10 +39,57 @@ Clean-room rewrite, built 2026-11-12 from the feature spec, Canvas's public API 
 Run it: `python tools/test_canvas.py OUT_DIR cert.pem key.pem` (make the cert with the openssl line in
 `fake_canvas.py`). Needs Selenium and geckodriver (see DESIGN.md "Testing").
 
+## Audit fixes (2026-11-12, from AUDIT-REPORT.md; the audit was checked against the code, not taken as given)
+
+- H1 fixed: the downloader read Canvas replies with `response.json()`, which throws on the `while(1);` prefix, so it
+  never worked on a real login. It now strips the prefix, follows `rel="next"` only on this Canvas site, stops at 50
+  pages or a repeated link. Test: a course scan against the fake API (prefix, 2 pages, a module without `items`, a
+  next link that loops).
+- M1 done with a fallback: one paged `/courses/:id/files` list instead of one request per file. Students often get
+  403 on that list (Files tab hidden), so then it looks each file up as before. Tests cover both paths.
+- M2 partly: background writes are batched to the end of each idle slice; text-colour writes stay immediate (batching
+  them would make every child element get its own inline colour instead of inheriting the parent's). On a queue
+  overflow the queued nodes are merged into shared parents instead of throwing the walk away and restarting at
+  `<body>`. `/big` first pass: 71 ms in 12 slices, 115 ms wall (was 80-91 ms, ~160 ms). Test: a 600-node burst.
+  Not done: skipping elements canvas.css already covers (risk of missing inline white inside them).
+- M3 fixed: after the cards and `#right-side` exist, the watcher stays on just those two for the life of the page
+  (no 30 s cut-off any more), so the due boxes and to-do come back after a React redraw. Test: redraw after 31 s.
+- L1 fixed: the all-sites reminder script leaves the card alone on Canvas hosts instead of clearing the example.
+- L2 fixed: dark mode steps aside in high contrast mode (`forced-colors: active`), in CSS and in dark.js.
+- L3 fixed: popup `--muted` is #c4c4c4 (4.5:1 on the reddest part of the header; #a8a8a8 was 3.4:1).
+- N3: a failed course-list load now retries on the next settings change instead of never.
+
+## Dark mode vs the old add-on's, on real Canvas (2026-11-12)
+
+The old (AGPL) add-on darkens Canvas with Better Canvas's hand-made list: 968 selectors in 68 rules. It was only
+read to learn *what kinds* of things need covering, none of it was copied: ~half paint backgrounds/text (our live
+scan already does that anywhere), ~250 recolour light borders, ~70 fix hover/focus colours, a few icon fills.
+Measured on USyd's public Canvas pages (`/search/all_courses`, 6 public course home pages, the login page; no login
+needed) with a probe that counts light backgrounds, light borders, text under 4.5:1 and white-on-hover buttons:
+
+- Ours before: 26 light borders on the course list, light-grey buttons (#e4e8e8, just under the old cut-off),
+  white hover on buttons, course-tile titles in our link blue on the course colour (2.5:1).
+- Old add-on: 0-1 light borders, no light patches, but 12 course-tile titles and the "Join this Course" button at
+  2.5:1 (its link blue on colour / dark blue on dark).
+- Ours now: 0 light backgrounds, 0 light borders, 0 unreadable text, 0 white hovers on every page (the login page's
+  one leftover is USyd's own orange button and logo, same as with no add-on).
+
+What changed in `content/dark.js` (our own way, general instead of a list):
+- "Near white" now includes light greys down to luminance 0.7 (about #dadada); pale tints still keep their colour.
+- Light grey border sides on a dark surface get `--msc-border`, side by side, so coloured accent borders stay.
+- Grey text under 4.5:1 is fixed (was 3): unreadable becomes `--msc-text`, faint-but-readable becomes `--msc-muted`
+  so secondary text still looks secondary.
+- Text under 3:1 on a real colour (course colour, brand button) becomes white or near-black, whichever reads better.
+- Hover/focus: on `mouseover`/`focusin` it looks at the element and 3 parents in that state; if one went light it
+  gets `data-mscv-hover`, and canvas.css gives it a dark hover colour. Runs before the hover paints, once per element.
+
+Tests for all four are on `/darktest`. Still unseen: logged-in pages (dashboard, modules, gradebook, inbox, RCE).
+
 ## Needs Tim to check on real Canvas (no login here)
 
 - Canvas's real dashboard markup: that the "Due" boxes, notes box and to-do list survive Canvas's React redraws
-  (the observer stops once cards and `#right-side` exist, or after 30 s).
+  (after load the watcher stays on `#DashboardCard_Container` and `#right-side`; if Canvas replaces the
+  container element itself rather than its children, this would miss it).
 - That the real `#right-side` children hide nicely and the Recent feedback block is the one kept.
 - That real API replies match the fields used (planner `submissions`, `planner_override`, quizzes `description`).
 - Dark mode on real pages: InstUI parts (modals, popovers, trays), the gradebook, calendar, rich content editor and
@@ -50,7 +98,7 @@ Run it: `python tools/test_canvas.py OUT_DIR cert.pem key.pem` (make the cert wi
 - The extra address flow in a normal (non-test) Firefox: Save -> Firefox asks -> "Saved. Reload your Canvas tab."
   If the permission prompt closes the popup, the address is still saved and the background registers it once
   access is given.
-- Course file downloader end to end (only its message checks were tested).
+- Course file downloader end to end (the course scan is now tested against the fake API; the real downloads aren't).
 - Speed on a real Canvas page. On the fake pages dark.js's first pass took ~1 ms on the dashboard (9 elements
   checked, cards come later through the observer) and 80-91 ms of work in 14-16 idle slices (~160 ms wall time) on a
   6,000-element page with 4,000 changes. Set `localStorage['mscv-dark-timing'] = '1'` on a Canvas page and read
@@ -67,13 +115,14 @@ Run it: `python tools/test_canvas.py OUT_DIR cert.pem key.pem` (make the cert wi
 - `itemState` keys are a type letter + id (`a12`, `q12`) so an assignment and a quiz with the same id don't clash;
   entries expire 60 days after the item's date and the oldest are dropped near the 8 KB item limit.
 - Own to-dos also have a "Delete" menu item (not in the spec) so mistakes can be removed before their date passes.
-- The downloader's "Back to settings" link points to `html/popup.html`, which doesn't exist; it's hidden in the
-  sidebar, which is the only way the page is opened.
+- The downloader's "Back to settings" link (to `../popup.html`) is hidden in the sidebar, which is the only way
+  the page is opened.
 - Dark mode (2026-11-12, replaces the old whole-page colour inversion, which shifted course and brand colours): `canvas.css` has
   the "Charcoal" palette (`--msc-page` #161616, `--msc-surface` #1e1e1e, `--msc-raised` #262626, `--msc-border`
   #3a3a3a, `--msc-text` #ececec, `--msc-muted` #a9a9a9, `--msc-link` #7cc4ff) and short rules for the page shell,
   plain elements, jQuery UI, FullCalendar, TinyMCE chrome and SlickGrid. `content/dark.js` only changes backgrounds
-  that are near-white (luminance > 0.85, chroma <= 0.06, alpha > 0.5) and greyish text with contrast < 3 on a dark
-  background; it never touches media, svg, background images, our own parts or editable content (inline styles there
+  that are near-white (luminance > 0.7, low chroma, alpha > 0.5), light grey borders on a dark surface, greyish text
+  with contrast < 4.5 on a dark background, and (via the hover check) things that turn white only on hover or focus;
+  the current numbers are in the "Design choices" section above and in the code; it never touches media, svg, background images, our own parts or editable content (inline styles there
   would be saved into the user's work). Same-origin iframes with a light page get a small `<style id="mscv-dark-frame">`;
   the rich content editor's text is therefore dark-styled only through that sheet, not inline.

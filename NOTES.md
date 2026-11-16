@@ -126,3 +126,16 @@ Tests for all four are on `/darktest`. Still unseen: logged-in pages (dashboard,
   the current numbers are in the "Design choices" section above and in the code; it never touches media, svg, background images, our own parts or editable content (inline styles there
   would be saved into the user's work). Same-origin iframes with a light page get a small `<style id="mscv-dark-frame">`;
   the rich content editor's text is therefore dark-styled only through that sheet, not inline.
+
+## AGPL-fork audit cross-check (2026-11-17)
+
+The Hydrogen audit of the archived AGPL fork (`../more-settings-for-canvas-agpl/AUDIT-REPORT-2026-11-16.md`) was checked
+against this rewrite. Most of its bugs don't exist here. Fixed:
+- A file lookup that fails for a reason other than 401/403 (rate limit, server or network error) showed as "locked".
+  It now retries a 429 once after 2 s, then shows "couldn't load".
+- The downloader on your own Canvas address, when Firefox access was denied, failed with a raw script error. It now
+  says access wasn't allowed and how to ask again.
+Not changed: the access permission for an old address isn't removed when you change it (removing one site could
+interfere with the all-sites access reminders use), and `done_<courseId>` isn't per-site (two Canvas sites would need
+the same course id). The AGPL fork itself is archived and no longer shipped, so it wasn't patched.
+63/63 tests pass.

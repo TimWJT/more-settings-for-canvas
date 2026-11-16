@@ -25,6 +25,11 @@ async function refresh() {
   const onCanvas = m && ((m[1].endsWith(".instructure.com") || m[1] === "canvas.sydney.edu.au") || m[1] === host);
   const id = onCanvas ? m[2] : null;
   if (scanning === id) return; // same course as before, so keep your ticks
+  // Your own Canvas address only works once Firefox has allowed access to it (asked when you saved it).
+  if (id && m[1] === host && !(await api.permissions.contains({ origins: [`https://${host}/*`] }))) {
+    scanning = undefined;
+    return setStatus(`Firefox access to ${host} wasn't allowed. Open the add-on's settings and click Save next to your Canvas address to ask again.`);
+  }
   scanning = id;
   course = null;
   init(tab, id).catch((e) => {
@@ -120,9 +125,18 @@ async function scanCourse(courseId) {
     await Promise.all(Array.from({ length: 6 }, async () => {
       while (i < missing.length) {
         const it = missing[i++];
+        const url = `${base}/courses/${courseId}/files/${it.content_id}`;
         try {
-          fileInfo[it.id] = (await getJson(`${base}/courses/${courseId}/files/${it.content_id}`)).body;
-        } catch { fileInfo[it.id] = { locked_for_user: true }; }
+          fileInfo[it.id] = (await getJson(url)).body;
+        } catch (e) {
+          // Canvas says 401/403 when a file is locked to you. Anything else (rate limit, server or network error)
+          // isn't a lock: wait and try a rate-limited file once more, then show it as "couldn't load".
+          if (e.status === 429) {
+            await new Promise((r) => setTimeout(r, 2000));
+            try { fileInfo[it.id] = (await getJson(url)).body; continue; } catch (e2) { e = e2; }
+          }
+          fileInfo[it.id] = e.status === 401 || e.status === 403 ? { locked_for_user: true } : { failed: true };
+        }
       }
     }));
 
@@ -153,6 +167,7 @@ async function scanCourse(courseId) {
             size: f.size || 0,
             url: f.url || "",
             locked: !!f.locked_for_user || !f.url,
+            failed: !!f.failed,
           };
         }),
       })).filter((mod) => mod.files.length),
@@ -193,7 +208,7 @@ function render() {
       name.textContent = f.name;
       name.title = f.name;
       const size = el("span", "size");
-      size.textContent = f.locked ? "locked" : fmtSize(f.size);
+      size.textContent = f.failed ? "couldn't load" : f.locked ? "locked" : fmtSize(f.size);
       size.dataset.size = size.textContent;
       row.append(cb, tick, name, size);
       box.append(row);

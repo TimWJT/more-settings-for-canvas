@@ -134,10 +134,14 @@ function hostBlock() {
   const setStatus = (text, bad = false) => { status.textContent = text; status.classList.toggle('bad', bad); };
 
   const saveHost = () => {
+    const prev = current.host;
     const host = mscCleanHost(input.value);
     if (host === null) return setStatus('Type just the address, like canvas.school.edu', true);
     if (host === '') {
       save({ host: '' });
+      if (prev && !mscIsBuiltInHost(prev)) {
+        browser.permissions.remove({ origins: [`https://${prev}/*`] }).catch(() => {});
+      }
       return setStatus('Removed. Only instructure.com and canvas.sydney.edu.au are used now.');
     }
     if (mscIsBuiltInHost(host)) {
@@ -150,9 +154,19 @@ function hostBlock() {
     const asked = browser.permissions.request({ origins: [`https://${host}/*`] });
     save({ host });
     asked.then((ok) => {
-      if (ok) setStatus('Saved. Reload your Canvas tab.');
-      else setStatus("Firefox access wasn't allowed, so it can't run there. Click Save to ask again.", true);
-    }, () => setStatus("Firefox access wasn't allowed, so it can't run there. Click Save to ask again.", true));
+      if (ok) {
+        if (prev && prev !== host && !mscIsBuiltInHost(prev)) {
+          browser.permissions.remove({ origins: [`https://${prev}/*`] }).catch(() => {});
+        }
+        setStatus('Saved. Reload your Canvas tab.');
+      } else {
+        save({ host: '' });
+        setStatus("Firefox access wasn't allowed, so it can't run there. Click Save to ask again.", true);
+      }
+    }, () => {
+      save({ host: '' });
+      setStatus("Firefox access wasn't allowed, so it can't run there. Click Save to ask again.", true);
+    });
   };
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter') saveHost(); });
 

@@ -324,7 +324,7 @@
     mine: 'Your to-do', planner_note: 'To-do', wiki_page: 'Page', calendar_event: 'Event' };
 
   // ================= Dashboard =================
-  const dash = { observer: null, timer: 0, giveUp: 0, wide: false };
+  const dash = { observer: null, timer: 0, giveUp: 0, wide: false, grid: null, side: null };
 
   // Called when settings load or change, and while Canvas is still drawing the dashboard.
   function dashboard() {
@@ -336,6 +336,10 @@
     if (!(on() && (s.cardDue || s.notes || s.todo))) stopWatching();
     else if (!dash.observer) { watchDashboard(); if (dashboardReady()) watchContainers(); }
     else if (dash.wide && dashboardReady()) watchContainers();
+    else if (!dash.wide && needsMoreContainers()) {
+      if (dashboardReady()) watchContainers();
+      else { stopWatching(); watchDashboard(); }
+    }
   }
 
   // Are all the places we add things to on the page yet?
@@ -344,6 +348,13 @@
     const cards = !(s.cardDue || s.notes) || document.getElementById('DashboardCard_Container');
     const side = !s.todo || document.getElementById('right-side');
     return !!(cards && side);
+  }
+
+  // Did a newly enabled feature (or a replaced DOM node) leave a needed container unwatched?
+  function needsMoreContainers() {
+    const needGrid = s.cardDue || s.notes;
+    const needSide = s.todo;
+    return (needGrid && (!dash.grid || !dash.grid.isConnected)) || (needSide && (!dash.side || !dash.side.isConnected));
   }
 
   // Canvas draws the cards with React after the page loads, and may redraw them later (refetch, colour or layout
@@ -373,6 +384,8 @@
     dash.observer.disconnect();
     clearTimeout(dash.giveUp);
     dash.wide = false;
+    dash.grid = grid;
+    dash.side = side;
     if (grid) dash.observer.observe(grid, { childList: true, subtree: true });   // cards sit a few levels down
     if (side) dash.observer.observe(side, { childList: true });                // the to-do is a direct child
   }
@@ -383,6 +396,9 @@
     clearTimeout(dash.timer);
     clearTimeout(dash.giveUp);
     dash.timer = 0;
+    dash.wide = false;
+    dash.grid = null;
+    dash.side = null;
   }
 
   // ---------- Notes box ----------
@@ -531,7 +547,11 @@
     const segTodo = button('mscv-seg-btn', 'To do', () => setView('todo'));
     const segDone = button('mscv-seg-btn', 'Done', () => setView('done'));
     seg.append(segTodo, segDone);
-    const add = button('mscv-add-btn', '+ Add', () => { todo.formOpen = !todo.formOpen; refreshForm(true); });
+    const add = button('mscv-add-btn', '+ Add', () => {
+      todo.formOpen = !todo.formOpen;
+      if (todo.formOpen && (todo.labelKey || todo.menuKey)) { todo.labelKey = null; todo.menuKey = null; refreshTodo(); }
+      refreshForm(true);
+    });
     add.setAttribute('aria-expanded', 'false');
     add.setAttribute('aria-controls', 'mscv-add-form');
     head.append(h, seg, add);
@@ -740,6 +760,7 @@
 
     const menuBtn = button('mscv-menu-btn', '⋯', () => {
       todo.menuKey = todo.menuKey === it.key ? null : it.key;
+      if (todo.menuKey) todo.labelKey = null;
       refreshTodo();
       if (todo.menuKey) todo.el.querySelector('.mscv-menu [role="menuitem"]')?.focus();
     });
@@ -749,7 +770,7 @@
     menuBtn.setAttribute('aria-expanded', String(todo.menuKey === it.key));
 
     li.append(icon(it.type === 'mine' || !ICONS[it.type] ? 'other' : it.type), body, menuBtn);
-    if (todo.menuKey === it.key) li.append(itemMenu(it, menuBtn));
+    if (todo.menuKey === it.key) li.append(itemMenu(it));
 
     // Hover (or keyboard focus) preview after ~300 ms.
     li.addEventListener('mouseenter', () => schedulePreview(li, it));
@@ -759,7 +780,7 @@
     return li;
   }
 
-  function itemMenu(it, menuBtn) {
+  function itemMenu(it) {
     const st = itemState(it.key);
     const menu = el('div', 'mscv-menu');
     menu.setAttribute('role', 'menu');
@@ -776,7 +797,12 @@
     else entry(st.r ? 'Put back in To do' : 'Remove', () => setItemState(it.key, { r: !st.r }, it.date));
     entry(st.x ? 'Uncross' : 'Cross off', () => setItemState(it.key, { x: !st.x }, it.date));
     entry(st.l ? 'Change label' : 'Label', () => { todo.labelKey = it.key; });
-    if (it.mine) entry('Delete', () => { saveMyTodos(data.myTodos.filter((t) => t.i !== it.id)); setItemState(it.key, { x: 0, r: 0, l: '' }); });
+    if (it.mine) {
+      entry('Delete', () => {
+        saveMyTodos(data.myTodos.filter((t) => t.i !== it.id)).catch((e) => console.warn('More Settings for Canvas:', e));
+        setItemState(it.key, { x: 0, r: 0, l: '' });
+      });
+    }
 
     // Arrow keys move through the menu, Escape closes it.
     menu.addEventListener('keydown', (e) => {
@@ -815,9 +841,10 @@
       refreshTodo();
       todo.el.querySelector(`[data-key="${CSS.escape(it.key)}"] .mscv-menu-btn`)?.focus();
     };
+    const cancel = button('mscv-btn', 'Cancel', () => done(null));
     form.addEventListener('submit', (e) => { e.preventDefault(); done(input.value); });
     input.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); done(null); } });
-    form.append(input, ok);
+    form.append(input, ok, cancel);
     setTimeout(() => input.focus(), 0);
     return form;
   }
@@ -881,7 +908,7 @@
   // ================= Reminders =================
   // Saves unsubmitted work due in the next 10 days so the reminder script can show it on other sites.
   // Course colours are picked in Canvas and can be too dark for dark mode or too pale for light mode.
-  // Contrast 3:1 or better against the to-do list's background (white, or the dark page), else normal text.
+  // Contrast 4.5:1 or better against the to-do list's background (white, or the dark page), else normal text.
   function readableOn(hex, dark) {
     let m = /^#?([0-9a-f]{3,8})$/i.exec(String(hex).trim());
     if (!m) return false;
@@ -891,7 +918,7 @@
       .map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
     const L = 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
     const bg = dark ? 0.0080 : 1; // #161616 or white
-    return (Math.max(L, bg) + 0.05) / (Math.min(L, bg) + 0.05) >= 3;
+    return (Math.max(L, bg) + 0.05) / (Math.min(L, bg) + 0.05) >= 4.5;
   }
 
   function saveReminders() {
@@ -964,8 +991,11 @@
       notes.area.value = s.notesText;
       growNotes();
     }
-    apply();
-    if (IS_DASHBOARD && document.readyState !== 'loading') { refreshCards(); refreshTodo(); }
+    const onlyPassive = Object.keys(changes).every((k) => k === 'notesText' || k === 'reminders');
+    if (!onlyPassive) {
+      apply();
+      if (IS_DASHBOARD && document.readyState !== 'loading') { refreshCards(); refreshTodo(); }
+    }
     if ('remind' in changes || 'on' in changes) saveReminders();
   });
 

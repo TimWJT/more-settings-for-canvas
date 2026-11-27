@@ -8,19 +8,33 @@
   let s = null;          // { on, remind, host, reminders }
   let lastKey = null;    // what's on screen now, to skip needless redraws
   let timer = 0;
+  let hidden = false;
+
+  function syncTimer(active) {
+    if (active && !hidden) {
+      if (!timer) timer = setInterval(check, 60e3);
+    } else if (timer) {
+      clearInterval(timer);
+      timer = 0;
+    }
+  }
 
   function check() {
-    if (!s) return;
+    if (!s || hidden) { syncTimer(false); return; }
     // Canvas itself (the saved extra address loads this script too) shows its own to-do list, and canvas.js draws the
     // example card there, so leave the card alone instead of clearing it.
     if (location.hostname === s.host || mscIsBuiltInHost(location.hostname)) {
+      syncTimer(false);
       if (lastKey && lastKey !== '[]') mscReminderUI.clear();   // only what this script drew before the host changed
       lastKey = null;
       return;
     }
     const skip = s.on === false || !s.remind;
-    const items = skip ? [] : mscReminderUI.pick(s.reminders?.v === 2 ? s.reminders.items : []);
+    const rawItems = !skip && s.reminders?.v === 2 && Array.isArray(s.reminders.items) ? s.reminders.items : [];
     const now = Date.now();
+    const hasActive = rawItems.some((r) => r && (r.hidden === 0 || r.hidden === 1) && r.due > now);
+    syncTimer(hasActive);
+    const items = hasActive ? mscReminderUI.pick(rawItems, now) : [];
     const cards = items.map((r) => ({
       title: r.title,
       when: mscReminderUI.dueText(r.due, now),
@@ -34,13 +48,15 @@
   }
 
   async function start() {
+    startTimer = 0;
+    if (hidden) return;
     try {
       s = await browser.storage.sync.get({ on: true, remind: true, host: '', reminders: null });
     } catch {
       return;
     }
+    if (hidden) return;
     check();
-    timer = setInterval(check, 60e3);
   }
 
   browser.storage.onChanged.addListener((changes, area) => {
@@ -54,11 +70,17 @@
 
   // Stop the minute timer while the page sits in the back/forward cache.
   // Left within the first 2 s: the first start is cancelled too, and runs when you come back.
-  window.addEventListener('pagehide', () => { clearInterval(timer); timer = 0; clearTimeout(startTimer); startTimer = 0; });
+  window.addEventListener('pagehide', () => {
+    hidden = true;
+    syncTimer(false);
+    clearTimeout(startTimer);
+    startTimer = 0;
+  });
   window.addEventListener('pageshow', (e) => {
+    hidden = false;
     if (!e.persisted) return;
     if (!s) { start(); return; }
-    if (!timer) { check(); timer = setInterval(check, 60e3); }
+    check();
   });
 
   // document_idle runs after the page has loaded (or nearly); wait 2 s more so we never slow the page down.

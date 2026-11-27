@@ -15,51 +15,68 @@ if (inSidebar) {
   api.tabs.onUpdated.addListener((id, info, tab) => { if (tab.active && info.status === "complete") refresh(); });
 }
 
-let scanning; // course id being shown; undefined until the first check
+let scanning; // origin + ":" + courseId being shown or scanned; undefined until the first check
+let refreshSeq = 0; // incremented on every refresh() call so stale pre-scan awaits abort
+let scanSeq = 0;    // incremented whenever a new scan or reset begins
 refresh();
 
 async function refresh() {
+  const myRefresh = ++refreshSeq;
   const [tab] = await api.tabs.query({ active: true, currentWindow: true });
+  if (myRefresh !== refreshSeq) return;
   const { host } = await api.storage.sync.get("host");
+  if (myRefresh !== refreshSeq) return;
   const m = tab?.url?.match(/^https:\/\/([^/]+)\/courses\/(\d+)/);
   const onCanvas = m && ((m[1].endsWith(".instructure.com") || m[1] === "canvas.sydney.edu.au") || m[1] === host);
   const id = onCanvas ? m[2] : null;
-  if (scanning === id) return; // same course as before, so keep your ticks
+  const key = onCanvas ? `https://${m[1]}:${m[2]}` : null;
+  if (scanning === key) return; // same course as before, so keep your ticks
   // Your own Canvas address only works once Firefox has allowed access to it (asked when you saved it).
   if (id && m[1] === host && !(await api.permissions.contains({ origins: [`https://${host}/*`] }))) {
+    if (myRefresh !== refreshSeq) return;
+    ++scanSeq;
     scanning = undefined;
+    course = null;
+    $("title").textContent = "Download course files";
+    $("toolbar").hidden = true;
+    $("footer").hidden = true;
+    $("list").textContent = "";
     return setStatus(`Firefox access to ${host} wasn't allowed. Open the add-on's settings and click Save next to your Canvas address to ask again.`);
   }
-  scanning = id;
+  if (myRefresh !== refreshSeq || scanning === key) return;
+  const seq = ++scanSeq;
+  scanning = key;
   course = null;
-  init(tab, id).catch((e) => {
-    if (scanning === id) scanning = undefined; // so reloading the page or coming back tries again
+  init(tab, id, seq).catch((e) => {
+    if (scanSeq !== seq) return;
+    scanning = undefined; // so reloading the page or coming back tries again
     setStatus("Error: " + e.message);
   });
 }
 
-async function init(tab, courseId) {
+async function init(tab, courseId, seq) {
   $("title").textContent = "Download course files";
   $("toolbar").hidden = true;
   $("footer").hidden = true;
   $("list").textContent = "";
   if (!courseId) return setStatus(inSidebar ? "Open a Canvas course page and its files will show here." : "Open a Canvas course page first, then click this again.");
-  const m = [null, courseId];
 
   setStatus("Reading modules…");
   const [res] = await api.scripting.executeScript({
     target: { tabId: tab.id },
     world: "ISOLATED", // not the page's own world, so Canvas page scripts can't change the file list or links
     func: scanCourse,
-    args: [m[1]],
+    args: [courseId],
   });
+  if (seq !== scanSeq) return; // you switched tabs while it was scanning
   if (!res?.result) throw new Error("the page closed or changed while reading it");
   if (res.result.error) throw new Error(res.result.error);
-  if (scanning !== courseId) return; // you switched tabs while it was scanning
-  course = res.result;
 
-  const key = "done_" + course.id;
-  done = new Set((await api.storage.local.get(key))[key] || []);
+  const key = "done_" + res.result.id;
+  const savedDone = (await api.storage.local.get(key))[key] || [];
+  if (seq !== scanSeq) return;
+  course = res.result;
+  done = new Set(savedDone);
   render();
 }
 
@@ -216,7 +233,6 @@ function render() {
 
     modCb.addEventListener("change", () => {
       box.querySelectorAll(".file input:not(:disabled)").forEach((c) => (c.checked = modCb.checked));
-      update();
     });
     list.append(box);
   });
@@ -275,26 +291,30 @@ function update() {
 }
 
 async function download() {
+  const target = course;
+  if (!target) return;
   const sel = chosen();
   $("go").disabled = true;
   setStatus(`Starting ${sel.length} downloads…`);
   const files = sel.map(({ mod, f }) => ({
     id: f.id,
     url: f.url,
-    filename: ["Canvas", clean(course.code), pad(mod.position) + " " + clean(mod.name), clean(f.name)].join("/"),
+    filename: ["Canvas", clean(target.code), pad(mod.position) + " " + clean(mod.name), clean(f.name)].join("/"),
   }));
   let res;
   try {
-    res = await api.runtime.sendMessage({ type: "download", courseId: course.id, files });
+    res = await api.runtime.sendMessage({ type: "download", courseId: target.id, files });
     if (!res) throw new Error("no reply");
   } catch (e) {
+    if (course !== target) return;
     setStatus("Couldn't start the downloads: " + e.message);
-    $("go").disabled = false;
+    $("go").disabled = chosen().length === 0;
     return;
   }
+  if (course !== target) return;
   res.done.forEach((id) => done.add(id)); // only the ones that actually started
-  $("go").disabled = false;
-  setStatus(`Started ${res.queued} downloads to Downloads/Canvas/${course.code}/` +
+  $("go").disabled = chosen().length === 0;
+  setStatus(`Started ${res.queued} downloads to Downloads/Canvas/${target.code}/` +
     (res.failed.length ? ` · ${res.failed.length} failed` : ""));
   boxes().forEach(({ cb, f }) => {
     if (done.has(f.id)) cb.closest(".file").querySelector(".tick").textContent = "✓";

@@ -1,4 +1,4 @@
-# Developer notes: More Settings for Canvas 1.1.0
+# Developer notes: More Settings for Canvas 1.1.2
 
 Clean-room rewrite, built 2026-11-12 from the feature spec, Canvas's public API docs and Tim's sibling add-ons only.
 
@@ -123,7 +123,7 @@ Tests for all four are on `/darktest`. Still unseen: logged-in pages (dashboard,
   plain elements, jQuery UI, FullCalendar, TinyMCE chrome and SlickGrid. `content/dark.js` only changes backgrounds
   that are near-white (luminance > 0.7, low chroma, alpha > 0.5), light grey borders on a dark surface, greyish text
   with contrast < 4.5 on a dark background, and (via the hover check) things that turn white only on hover or focus;
-  the current numbers are in the "Design choices" section above and in the code; it never touches media, svg, background images, our own parts or editable content (inline styles there
+  the current numbers are in the code; it never touches media, svg, background images, our own parts or editable content (inline styles there
   would be saved into the user's work). Same-origin iframes with a light page get a small `<style id="mscv-dark-frame">`;
   the rich content editor's text is therefore dark-styled only through that sheet, not inline.
 

@@ -30,6 +30,8 @@ var mscDark = globalThis.mscDark || (() => {
   let bgCache = new Map(); // element -> effective background [r,g,b] (or null = unknown), for one run
   let idleId = 0;
   let timer = 0;
+  let hoverRaf = 0;
+  let hoverTarget = null;
   let pendingBg = [];      // elements found this slice that get a dark background
   let pendingBorders = []; // [element, property] border colours to darken, written with the backgrounds
   const afterHover = new Set(); // hovered when the pass reached them: checked again once the pointer leaves
@@ -172,7 +174,7 @@ var mscDark = globalThis.mscDark || (() => {
     return `:root { color-scheme: dark; }
 html, body { background-color: var(--msc-page, #161616) !important; color: var(--msc-text, #ececec) !important; }
 :root { --msc-page: ${css(pal.page)}; --msc-surface: ${css(pal.surface)}; --msc-text: ${css(pal.text)}; --msc-link: ${css(pal.link)}; }
-a:not([style*="color"]) { color: var(--msc-link); }`;
+a:not(.btn, .Button, [role="button"]) { color: var(--msc-link) !important; }`;
   }
   const css = (c) => `rgb(${c[0]}, ${c[1]}, ${c[2]})`;
 
@@ -295,11 +297,15 @@ a:not([style*="color"]) { color: var(--msc-link); }`;
     observer?.disconnect();
     observer = null;
     if (idleId) cancelIdleCallback(idleId);
+    if (hoverRaf) cancelAnimationFrame(hoverRaf);
     clearTimeout(timer);
-    idleId = timer = 0;
+    idleId = timer = hoverRaf = 0;
+    hoverTarget = null;
     roots = [];
     walker = null;
     pendingBg = [];
+    pendingBorders = [];
+    afterHover.clear();
     bgCache = new Map();
     for (const el of document.querySelectorAll(`[${MARK}]`)) {
       const s = saved.get(el) || {};
@@ -326,8 +332,8 @@ a:not([style*="color"]) { color: var(--msc-link); }`;
   // state, and if it went light, tag it; canvas.css gives tagged elements a dark hover/focus colour instead.
   // Runs before the browser paints the hover, so there's no white flash, and each element is only tagged once.
   function hoverCheck(el) {
-    if (el.hasAttribute(HOVER) || el === document.body || accept(el) !== NodeFilter.FILTER_ACCEPT) return;
-    if ((el.getAttribute(MARK) || '').includes('b')) return;   // our inline background already wins over :hover
+    if (el.namespaceURI !== HTML_NS || SKIP.has(el.tagName)) return;
+    if (el.hasAttribute(HOVER) || (el.getAttribute(MARK) || '').includes('b')) return;   // our inline background already wins over :hover
     const cs = getComputedStyle(el);
     if (cs.backgroundImage !== 'none') return;
     const c = parse(cs.backgroundColor);
@@ -335,10 +341,20 @@ a:not([style*="color"]) { color: var(--msc-link); }`;
     const fg = parse(cs.color);
     el.setAttribute(HOVER, fg && greyText(fg) && lum(fg) < 0.3 ? 'b c' : 'b');
   }
+  function flushHover() {
+    hoverRaf = 0;
+    const target = hoverTarget;
+    hoverTarget = null;
+    if (!active || !target || target.nodeType !== 1 || !target.isConnected) return;
+    if (target.isContentEditable || target.closest(OWN)) return;
+    for (let i = 0, el = target; i < 4 && el && el.nodeType === 1 && el !== root && el !== document.body; i++, el = el.parentElement) {
+      hoverCheck(el);
+    }
+  }
   function onPointer(e) {
     if (!active) return;
-    let el = e.target;
-    for (let i = 0; i < 4 && el && el.nodeType === 1 && el !== root; i++, el = el.parentElement) hoverCheck(el);
+    hoverTarget = e.target;
+    if (!hoverRaf) hoverRaf = requestAnimationFrame(flushHover);
   }
   document.addEventListener('mouseover', onPointer, { capture: true, passive: true });
   function releaseHover() {

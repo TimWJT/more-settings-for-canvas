@@ -69,8 +69,6 @@ What it does:
 
 Works on instructure.com Canvas sites and canvas.sydney.edu.au, plus one other Canvas address you can add. No data is collected and nothing is sent anywhere except your own Canvas site.
 
-Inspired by Better Canvas. A clean rewrite, not a copy of its code.
-
 Unofficial. Not made by or affiliated with Instructure. Canvas is a trademark of Instructure, Inc.
 
 Source code: https://github.com/TimWJT/more-settings-for-canvas

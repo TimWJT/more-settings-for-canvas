@@ -67,7 +67,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
   outline-offset: 2px;
 }
 
-/* Panels: two columns of cards, like Better Canvas */
+/* Panels: two columns of cards */
 .panel { column-count: 2; column-gap: 12px; }
 .panel[hidden] { display: none; }
 .card {

@@ -154,6 +154,9 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == '/other':
             return self.send('<!doctype html><title>Other</title><p>Another Canvas page '
                              '<div class="recent_feedback">feedback here</div>', 'text/html')
+        if u.path in ('/courses/101', '/courses/202'):
+            # A course home page for the file downloader (Chrome shows an error page for a bare 404).
+            return self.send('<!doctype html><title>Course</title><h1>Course home</h1>', 'text/html')
         if u.path == '/darktest':
             return self.send(DARK_PAGE, 'text/html')
         if u.path == '/frame':

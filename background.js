@@ -1,4 +1,6 @@
 'use strict';
+// Chrome runs this as a service worker (after settings.js) and names the API `chrome`.
+globalThis.browser ??= chrome;
 // More Settings for Canvas - background (event page).
 // Three jobs: move old settings to the new names once, run the Canvas scripts on the extra address the user saved,
 // and start downloads for the course file downloader. No work happens on wake-up other than these listeners.
@@ -150,10 +152,12 @@ async function handleDownload(msg) {
   return { queued, failed, done };
 }
 
-browser.runtime.onMessage.addListener((msg, sender) => {
+browser.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || msg.type !== 'download') return undefined;
   // Only the downloader page inside this add-on may ask for downloads.
   const page = browser.runtime.getURL('html/downloader.html');
   if (sender.id !== browser.runtime.id || typeof sender.url !== 'string' || !sender.url.startsWith(page)) return undefined;
-  return handleDownload(msg);
+  // sendResponse + true, not a returned promise: Chrome only waits for a reply this way.
+  handleDownload(msg).then(sendResponse, (e) => sendResponse({ error: String(e?.message || e) }));
+  return true;
 });

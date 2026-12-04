@@ -139,3 +139,38 @@ Not changed: the access permission for an old address isn't removed when you cha
 interfere with the all-sites access reminders use), and `done_<courseId>` isn't per-site (two Canvas sites would need
 the same course id). The AGPL fork itself is archived and no longer shipped, so it wasn't patched.
 63/63 tests pass.
+
+## Chrome (2026-12-04)
+
+One codebase, two packages: `python tools/build.py` writes `dist/firefox.zip` and `dist/chrome.zip` (+ unpacked
+`dist/chrome/`). The Firefox package is unchanged: same 15 files as `web-ext-artifacts/more_settings_for_canvas-1.1.3.zip`,
+`npx web-ext lint` still 0 errors, 0 notices, 2 warnings, `tools/test_canvas.py` still 63/63.
+
+What changed for Chrome:
+- `settings.js` and `background.js` set `globalThis.browser ??= chrome` (the downloader already had its own `api`).
+- `background.js` replies to the downloader with `sendResponse` + `return true` instead of returning a promise
+  (Chrome doesn't wait for a returned promise). An error comes back as `{ error }` and the downloader shows it.
+- "Download course files" opens Firefox's sidebar (`sidebarAction.open`) or, in Chrome, the side panel
+  (`sidePanel.open({ windowId })`, window id saved when the popup opens, because the call must happen in the click).
+  The Chrome manifest gets `side_panel` + the `sidePanel` permission instead of `sidebar_action`.
+- Messages that said "Firefox access" say "Chrome access" in Chrome (`MSC_BROWSER` from the extension URL scheme).
+  The note under the download button says "side panel" in Chrome.
+- `tools/fake_canvas.py` serves a small `/courses/101` page (Chrome shows an error page for a bare 404).
+
+`tools/test_chrome.py` (Chrome 158, headless, installed Chrome): **44/44 pass**.
+- Seen working against the fake Canvas (`https://127.0.0.1:8443`): service worker loads settings.js + background.js,
+  migration, extra-address content script registration, dark dashboard, due lists ("in 3h"), cross off, to-do list,
+  hover preview as plain text, notes save, reminders saved from the planner; every popup checkbox (15) saves, and the
+  11 with a visible effect change the open dashboard live (to-do colours checked with dark off, since the red test course
+  isn't readable on dark); both sliders; Canvas address status/refusals; power off/on; the side panel opens with the
+  downloader and the popup closes; reminder card on example.com in a closed shadow root and its dismiss button; the
+  downloader's background replies (bad URLs/filenames refused), course scan by module, and the Download button
+  (2 started, `done_101` saved).
+- Seen on a real Canvas page: dark mode on https://canvas.sydney.edu.au/search/all_courses (public, no login).
+- Test-only shortcuts: Chrome's "allow access" prompt can't be clicked headless, so the test build has
+  `https://127.0.0.1/*` in `host_permissions` (as if the user clicked Allow). The fake Canvas is on port 8443 and real
+  Canvas addresses have no port, so the downloader is shown the course tab's address without `:8443`.
+
+Not tested in Chrome: anything behind a real Canvas login (real dashboard, planner, files, downloads of real files);
+Chrome's permission prompt for an extra Canvas address in a normal window; the toolbar popup itself (opened as a
+tab instead); the downloaded files' contents (the fake server has no file bodies).

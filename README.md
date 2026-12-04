@@ -5,6 +5,7 @@ upcoming work on each course card, a better to-do list, dashboard notes, due-soo
 course file downloader.
 
 **[Install from Firefox Add-ons](https://addons.mozilla.org/firefox/addon/more-settings-for-canvas/)** (Firefox 128 or later)
+<!-- TODO: add "or Chrome" + the Chrome Web Store link here once it's live there (dist/chrome.zip, see STORE-LISTING.md). -->
 
 ![Dark mode and due dates on your dashboard](screenshots/1-dashboard.png)
 
@@ -61,9 +62,21 @@ Open an issue at https://github.com/TimWJT/more-settings-for-canvas/issues and s
 - `content/reminders.js` + `content/reminder-card.js`: reminders on other sites
 - `popup.html`, `popup.css`, `popup.js`: the settings popup
 - `html/downloader.html`, `js/downloader.js`, `css/downloader.css`: the course file downloader (sidebar)
-- `tools/`: test scripts (not packaged). See [NOTES.md](NOTES.md).
+- `tools/`: build and test scripts (not packaged). See [NOTES.md](NOTES.md).
+- `icons/`: PNG icons for the Chrome build only (Chrome can't use `icon.svg` as an extension icon).
 
 Build the upload zip: `npx web-ext build --overwrite-dest` (`web-ext-config.mjs` leaves out docs and tools).
+
+### Firefox and Chrome from one codebase
+
+- `python tools/build.py` writes `dist/firefox.zip` (the same files as `web-ext build`), `dist/chrome.zip` (for the
+  Chrome Web Store) and `dist/chrome/` (unpacked, for chrome://extensions > Load unpacked). Standard library only.
+  Only Chrome's `manifest.json` differs: PNG icons, a service worker instead of background scripts, the side panel
+  instead of Firefox's sidebar, a shorter description, no `browser_specific_settings`.
+- `python tools/test_chrome.py CERT.pem KEY.pem` loads `dist/chrome` in installed Chrome (Playwright, headless) and
+  checks the popup, dashboard, reminders and downloader against `tools/fake_canvas.py`, plus dark mode on one public
+  Canvas page. Make the certificate with the openssl line in `fake_canvas.py`. Screenshots go to `dist/test-*.png`.
+- `settings.js` and `background.js` start with `globalThis.browser ??= chrome;`, so the same `browser.*` calls work in both.
 
 ## Licence
 

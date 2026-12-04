@@ -61,6 +61,7 @@ const save = (obj) => browser.storage.sync.set(obj);
 let current = { ...MSC_DEFAULTS };
 let canvasTab = null;     // the active tab, if it's a Canvas page
 let startedOn = true;     // power state when the popup opened
+let popupWindowId;        // the window the popup belongs to (Chrome's side panel needs it)
 
 function h(tag, props = {}, ...kids) {
   const n = document.createElement(tag);
@@ -113,14 +114,22 @@ function rangeRow([key, label]) {
   return h('div', { class: 'step-field' }, h('label', { for: id }, label), h('span', { class: 'range' }, input, out));
 }
 
-// "Download course files": opens the downloader in Firefox's sidebar, straight from the click.
+// "Download course files": opens the downloader in Firefox's sidebar (Chrome: side panel), straight from the click.
+function openFiles() {
+  if (browser.sidebarAction) {
+    browser.sidebarAction.open();
+    window.close();
+    return;
+  }
+  // Chrome needs the window, and the call must happen during the click, so the id comes from when the popup opened.
+  const panel = browser.sidePanel; // Chrome only (web-ext lint flags the API by name)
+  panel.open({ windowId: popupWindowId }).then(() => window.close(), (e) => console.warn('More Settings for Canvas:', e));
+}
+
 function filesBlock() {
   return h('div', { class: 'files' },
-    h('button', {
-      type: 'button', class: 'btn primary big',
-      onclick: () => { browser.sidebarAction.open(); window.close(); },
-    }, 'Download course files'),
-    h('small', { class: 'note' }, 'Open a course in Canvas first. The list opens in the sidebar.'));
+    h('button', { type: 'button', class: 'btn primary big', onclick: openFiles }, 'Download course files'),
+    h('small', { class: 'note' }, `Open a course in Canvas first. The list opens in the ${browser.sidebarAction ? 'sidebar' : 'side panel'}.`));
 }
 
 // The one extra Canvas address (for schools not on instructure.com).
@@ -149,8 +158,8 @@ function hostBlock() {
       return setStatus('That address already works. Nothing to add.');
     }
     input.value = host;
-    // Ask Firefox first, straight from the click (it only allows the question during a click).
-    // Save at the same time: if Firefox closes the popup for its question, the background still picks it up.
+    // Ask the browser first, straight from the click (it only allows the question during a click).
+    // Save at the same time: if the browser closes the popup for its question, the background still picks it up.
     const asked = browser.permissions.request({ origins: [`https://${host}/*`] });
     save({ host });
     asked.then((ok) => {
@@ -161,11 +170,11 @@ function hostBlock() {
         setStatus('Saved. Reload your Canvas tab.');
       } else {
         save({ host: '' });
-        setStatus("Firefox access wasn't allowed, so it can't run there. Click Save to ask again.", true);
+        setStatus(`${MSC_BROWSER} access wasn't allowed, so it can't run there. Click Save to ask again.`, true);
       }
     }, () => {
       save({ host: '' });
-      setStatus("Firefox access wasn't allowed, so it can't run there. Click Save to ask again.", true);
+      setStatus(`${MSC_BROWSER} access wasn't allowed, so it can't run there. Click Save to ask again.`, true);
     });
   };
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter') saveHost(); });
@@ -175,7 +184,7 @@ function hostBlock() {
     browser.permissions.contains({ origins: [`https://${current.host}/*`] }).then((ok) => {
       if (!status.textContent) {
         if (ok) setStatus('Works on ' + current.host + '.');
-        else setStatus("Firefox access wasn't allowed, so it can't run there. Click Save to ask again.", true);
+        else setStatus(`${MSC_BROWSER} access wasn't allowed, so it can't run there. Click Save to ask again.`, true);
       }
     }, () => {});
   }
@@ -291,6 +300,7 @@ Promise.all([
   current.cardCount = mscClamp(current.cardCount, 1, 10, 4);
   current.todoCount = mscClamp(current.todoCount, 1, 10, 4);
   startedOn = current.on !== false;
+  popupWindowId = tab?.windowId;
   try {
     const u = tab?.url ? new URL(tab.url) : null;
     if (u && u.protocol === 'https:' && mscIsCanvasHost(u.hostname, current.host)) canvasTab = tab;

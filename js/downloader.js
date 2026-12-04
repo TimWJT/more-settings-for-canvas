@@ -1,4 +1,5 @@
 const api = globalThis.browser || globalThis.chrome;
+const BROWSER = api.runtime.getURL("").startsWith("moz-extension:") ? "Firefox" : "Chrome";
 const $ = (id) => document.getElementById(id);
 const VIDEO = /\.(mp4|mov|mkv|m4v|avi|webm|wmv)$/i;
 const BIG = /\.(ova|ovf|zip|7z|rar|iso|vmdk|vdi|qcow2)$/i;
@@ -31,7 +32,7 @@ async function refresh() {
   const id = onCanvas ? m[2] : null;
   const key = onCanvas ? `https://${m[1]}:${m[2]}` : null;
   if (scanning === key) return; // same course as before, so keep your ticks
-  // Your own Canvas address only works once Firefox has allowed access to it (asked when you saved it).
+  // Your own Canvas address only works once the browser has allowed access to it (asked when you saved it).
   if (id && m[1] === host && !(await api.permissions.contains({ origins: [`https://${host}/*`] }))) {
     if (myRefresh !== refreshSeq) return;
     ++scanSeq;
@@ -41,7 +42,7 @@ async function refresh() {
     $("toolbar").hidden = true;
     $("footer").hidden = true;
     $("list").textContent = "";
-    return setStatus(`Firefox access to ${host} wasn't allowed. Open the add-on's settings and click Save next to your Canvas address to ask again.`);
+    return setStatus(`${BROWSER} access to ${host} wasn't allowed. Open the add-on's settings and click Save next to your Canvas address to ask again.`);
   }
   if (myRefresh !== refreshSeq || scanning === key) return;
   const seq = ++scanSeq;
@@ -305,6 +306,7 @@ async function download() {
   try {
     res = await api.runtime.sendMessage({ type: "download", courseId: target.id, files });
     if (!res) throw new Error("no reply");
+    if (res.error) throw new Error(res.error);
   } catch (e) {
     if (course !== target) return;
     setStatus("Couldn't start the downloads: " + e.message);

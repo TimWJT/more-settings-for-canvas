@@ -1,3 +1,6 @@
+// Chrome names the extension API `chrome`, Firefox `browser`; both return promises in MV3.
+globalThis.browser ??= chrome;
+
 // Shared by the background, the popup and the content scripts: default settings and small helpers.
 // Everything here is a plain top-level name starting with "msc" so the scripts that load it can use it.
 // "var", not "const": on the extra Canvas address this file can be loaded twice into the same page (once with the
@@ -27,7 +30,10 @@ var MSC_DEFAULTS = {
   remind: true,
 };
 
-// Firefox refuses storage.sync items bigger than 8 KB, so we stay a bit under that.
+// Browser name for messages like "Firefox access wasn't allowed" (same code in Firefox and Chrome).
+var MSC_BROWSER = browser.runtime.getURL('').startsWith('moz-extension:') ? 'Firefox' : 'Chrome';
+
+// Firefox (and Chrome) refuse storage.sync items bigger than 8 KB, so we stay a bit under that.
 var MSC_ITEM_LIMIT = 7600;
 
 // Size of one storage.sync item the way Firefox counts it (key + JSON text, in bytes).

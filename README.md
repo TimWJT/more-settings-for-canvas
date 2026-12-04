@@ -42,8 +42,11 @@ It works on `*.instructure.com` and `canvas.sydney.edu.au`. For another school's
 - Collects no data and sends nothing anywhere. There are no servers, analytics or remote code.
 - The only network requests go to your own Canvas site, with your normal Canvas login, to read your planner,
   courses, course colours and (for the preview and the downloader) item details and files.
-- Settings, notes, labels, your own to-dos and upcoming due dates are kept in Firefox's `storage.sync`. If you use
-  Firefox Sync they're synced (encrypted) to your other Firefox computers; otherwise they stay on this one.
+- Settings, notes, labels, your own to-dos and upcoming due dates are kept in the browser's `storage.sync`. If you use
+  Firefox Sync they're synced (encrypted) to your other Firefox computers; in Chrome, if Chrome sync is on, they're
+  synced through your Google account. Otherwise they stay on this computer.
+- In Chrome, the add-on shows as able to "read and change all your data on all websites". That's only so the reminder
+  card can appear on other sites; it reads nothing from those pages.
 - Reminders on other sites are drawn inside a closed shadow root, so the site you're on can't read the titles or links.
 - On Canvas pages a one-character dark mode flag (`mscv-dark`) is kept in the page's localStorage so the page
   doesn't flash white before settings load.

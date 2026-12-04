@@ -13,6 +13,8 @@ so the same `browser.*` calls work in both. Only Chrome's manifest.json differs:
   - PNG icons from icons/ (Chrome can't use SVG icons)
   - background "scripts" become a service worker (settings.js + background.js through a small importScripts loader)
   - a description within Chrome's 132-character limit
+  - minimum_chrome_version (MIN_CHROME)
+  - different default shortcuts where needed (CHROME_COMMAND_KEYS)
   - Firefox's sidebar_action becomes Chrome's side_panel (+ the sidePanel permission) for the file downloader
 Standard library only, no npm packages. Files left out come from web-ext-config.mjs.
 """
@@ -25,6 +27,12 @@ import zipfile
 
 # Chrome refuses a manifest description over 132 characters.
 CHROME_DESCRIPTION = 'Dark mode for Canvas, work due on course cards, a better to-do list, notes, due-soon reminders and a file downloader. Unofficial.'
+
+# Oldest Chrome the code works on: sidePanel.open() (the file downloader) needs 116.
+MIN_CHROME = '116'
+
+# Chrome-only default shortcuts, for keys Chrome keeps for itself (none here).
+CHROME_COMMAND_KEYS = {}
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 DIST = ROOT / 'dist'
@@ -63,6 +71,10 @@ def chrome_manifest(m):
     assert len(CHROME_DESCRIPTION) <= 132, len(CHROME_DESCRIPTION)
     m['description'] = CHROME_DESCRIPTION
     m['icons'] = PNG_ICONS
+    m['minimum_chrome_version'] = MIN_CHROME
+    for name, key in CHROME_COMMAND_KEYS.items():
+        if name in m.get('commands', {}):
+            m['commands'][name]['suggested_key'] = {'default': key}
     if 'action' in m:
         m['action']['default_icon'] = PNG_ICONS
     sidebar = m.pop('sidebar_action', None)

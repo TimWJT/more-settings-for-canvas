@@ -42,7 +42,7 @@ async function refresh() {
     $("toolbar").hidden = true;
     $("footer").hidden = true;
     $("list").textContent = "";
-    return setStatus(`${BROWSER} access to ${host} wasn't allowed. Open the add-on's settings and click Save next to your Canvas address to ask again.`);
+    return setStatus(`${BROWSER} access to ${host} wasn't allowed. Click the toolbar icon and click Save next to your Canvas address to ask again.`);
   }
   if (myRefresh !== refreshSeq || scanning === key) return;
   const seq = ++scanSeq;

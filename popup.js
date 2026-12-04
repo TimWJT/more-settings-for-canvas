@@ -142,6 +142,11 @@ function hostBlock() {
   const status = h('p', { class: 'host-status', id: 'host-status', role: 'status' });
   const setStatus = (text, bad = false) => { status.textContent = text; status.classList.toggle('bad', bad); };
 
+  // Give back access to an old address. Only Firefox can: in Chrome the reminder card's https://*/* match already
+  // covers every site, so Chrome refuses to remove it ("You cannot remove required permissions").
+  const dropAccess = (old) => {
+    if (MSC_BROWSER === 'Firefox') browser.permissions.remove({ origins: [`https://${old}/*`] }).catch(() => {});
+  };
   const saveHost = () => {
     const prev = current.host;
     const host = mscCleanHost(input.value);
@@ -149,7 +154,7 @@ function hostBlock() {
     if (host === '') {
       save({ host: '' });
       if (prev && !mscIsBuiltInHost(prev)) {
-        browser.permissions.remove({ origins: [`https://${prev}/*`] }).catch(() => {});
+        dropAccess(prev);
       }
       return setStatus('Removed. Only instructure.com and canvas.sydney.edu.au are used now.');
     }
@@ -165,7 +170,7 @@ function hostBlock() {
     asked.then((ok) => {
       if (ok) {
         if (prev && prev !== host && !mscIsBuiltInHost(prev)) {
-          browser.permissions.remove({ origins: [`https://${prev}/*`] }).catch(() => {});
+          dropAccess(prev);
         }
         setStatus('Saved. Reload your Canvas tab.');
       } else {
@@ -259,7 +264,7 @@ function render() {
 function showPower() {
   const on = current.on !== false;
   $('power').setAttribute('aria-checked', String(on));
-  $('power').title = on ? 'Turn the add-on off' : 'Turn the add-on on';
+  $('power').title = on ? 'Turn everything off' : 'Turn everything on';
   document.body.classList.toggle('off', !on);
   $('rest').inert = !on;
   const changed = !!canvasTab && on !== startedOn;

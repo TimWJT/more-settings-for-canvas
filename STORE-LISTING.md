@@ -67,7 +67,7 @@ What it does:
 • Due-soon reminders in the corner of other websites, which those sites can't read
 • Download course files by module from the side panel, with "only new files" and skipping videos and zips
 
-Works on instructure.com Canvas sites and canvas.sydney.edu.au, plus one other Canvas address you can add. No data is collected and nothing is sent anywhere except your own Canvas site.
+Works on instructure.com Canvas sites and canvas.sydney.edu.au, plus one other Canvas address you can add. Chrome will say it can read all websites: that's only so the reminder card can appear on other sites, and the card reads nothing from them. No data is collected and nothing is sent anywhere except your own Canvas site (and Chrome sync, if you have it on).
 
 Unofficial. Not made by or affiliated with Instructure. Canvas is a trademark of Instructure, Inc.
 
@@ -94,7 +94,7 @@ Makes Canvas (the Instructure learning platform) easier to use: a dark mode, wor
 
 **Permission justification: storage**
 
-Saves the user's settings, dashboard notes, labels, their own to-dos and upcoming due dates (for reminders) in the browser's own storage. Nothing is sent to any server.
+Saves the user's settings, dashboard notes, labels, their own to-dos and upcoming due dates (for reminders) in Chrome's storage.sync. If the user has Chrome sync on, Chrome copies them to their other computers through their Google account; otherwise they stay on this one. The extension itself sends them to no server.
 
 **Permission justification: scripting**
 
@@ -108,28 +108,24 @@ The course file downloader saves the files the user ticks to Downloads/Canvas/<c
 
 The course file downloader opens in Chrome's side panel when the user clicks "Download course files" in the popup, so it can stay open while they move between courses.
 
-**Permission justification: host permission (*.instructure.com, canvas.sydney.edu.au)**
+**Permission justification: host permission** (the dashboard has one box for all host access; paste this whole block)
 
-These are Canvas sites. The extension adds its stylesheet and scripts there for dark mode, due work on course cards, the to-do list and notes, and reads the user's planner, courses and course colours from that same Canvas site using the user's existing login. Nothing is sent anywhere else.
+1) Canvas sites (*.instructure.com, canvas.sydney.edu.au): the extension adds its stylesheet and scripts there for dark mode, due work on course cards, the to-do list and notes, and reads the user's planner, courses and course colours from that same Canvas site using the user's existing login. Nothing is sent anywhere else.
 
-**Permission justification: optional host permission (https://*/*)**
+2) All https sites: needed for the due-soon reminder card, a small card in the corner of other websites showing the user's own upcoming Canvas work. Chrome grants this at install because it's a content script. The script only reads the extension's saved reminders and draws them in a closed shadow root, so the site can't read them. It reads nothing from the page, sends nothing, and does nothing when reminders are off or nothing is due.
 
-Only asked for when the user types their school's own Canvas address (like canvas.school.edu), and only for that one address. Chrome asks the user first. It's removed again when they clear or change the address.
-
-**Permission justification: content script on all https sites**
-
-Shows the user's own due-soon reminders as a small card in the corner of other websites. The script only reads the extension's saved reminders and draws them in a closed shadow root. It reads nothing from the page, sends nothing, and does nothing when reminders are off or there's nothing due.
+3) The user's own school Canvas address (optional): if their school's Canvas isn't on instructure.com, they can type its address (like canvas.school.edu) in the popup. Chrome asks them to allow that one address, and the extension then registers its Canvas scripts there.
 
 **Are you using remote code?** No, I am not using remote code.
 
-**Data usage:** tick nothing (it collects none of the listed kinds of data).
+**Data usage:** tick **Website content**. Chrome counts data the extension handles even if it never leaves the browser: it reads the user's planner, courses, announcements and files from their Canvas site and keeps upcoming due dates, notes and to-dos in storage.sync. None of it goes to any server but the user's own Canvas site (and Chrome sync, if on).
 
 Tick all three certifications:
 - I do not sell or transfer user data to third parties, outside of the approved use cases
 - I do not use or transfer user data for purposes that are unrelated to my item's single purpose
 - I do not use or transfer user data to determine creditworthiness or for lending purposes
 
-**Privacy policy URL:** https://github.com/TimWJT/more-settings-for-canvas#privacy (only asked for if you tick a data type; leave empty otherwise)
+**Privacy policy URL:** https://github.com/TimWJT/more-settings-for-canvas#privacy (always paste it)
 
 ## Distribution tab
 

@@ -116,21 +116,20 @@ function rangeRow([key, label]) {
 
 // "Download course files": opens the downloader in Firefox's sidebar (Chrome: side panel), straight from the click.
 function openFiles(status) {
-  if (browser.sidebarAction) {
-    browser.sidebarAction.open();
-    window.close();
-    return;
-  }
-  // Chrome needs the window, and the call must happen during the click, so the id comes from when the popup opened.
-  const panel = browser.sidePanel; // Chrome only (web-ext lint flags the API by name)
   const fail = (e) => {
     console.warn('More Settings for Canvas:', e);
     if (status) {
-      status.textContent = "Couldn't open the side panel. Try again.";
+      status.textContent = `Couldn't open the ${browser.sidebarAction ? 'sidebar' : 'side panel'}. Try again.`;
       status.classList.add('bad');
       status.hidden = false;
     }
   };
+  if (browser.sidebarAction) {
+    browser.sidebarAction.open().then(() => window.close(), fail);
+    return;
+  }
+  // Chrome needs the window, and the call must happen during the click, so the id comes from when the popup opened.
+  const panel = browser.sidePanel; // Chrome only (web-ext lint flags the API by name)
   const open = (windowId) => panel.open({ windowId }).then(() => window.close(), fail);
   if (popupWindowId != null) open(popupWindowId);
   else browser.windows.getCurrent().then((w) => open(w.id), fail);

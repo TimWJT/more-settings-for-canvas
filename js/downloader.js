@@ -24,6 +24,8 @@ if (inSidebar) {
 api.storage.onChanged.addListener((changes, area) => {
   if (area === "sync" && ("on" in changes || "host" in changes)) refresh();
 });
+api.permissions?.onAdded?.addListener(refresh);
+api.permissions?.onRemoved?.addListener(refresh);
 
 let scanning; // origin + ":" + courseId being shown or scanned; undefined until the first check
 let refreshSeq = 0; // incremented on every refresh() call so stale pre-scan awaits abort
@@ -94,7 +96,7 @@ async function init(tab, courseId, seq) {
   const key = "done_" + res.result.id;
   const savedDone = (await api.storage.local.get(key))[key] || [];
   if (seq !== scanSeq) return;
-  course = res.result;
+  course = { ...res.result, incognito: !!tab?.incognito };
   done = new Set(savedDone);
   render();
 }
@@ -336,7 +338,7 @@ async function download() {
   }));
   let res;
   try {
-    res = await api.runtime.sendMessage({ type: "download", courseId: target.id, files });
+    res = await api.runtime.sendMessage({ type: "download", courseId: target.id, files, incognito: !!target.incognito });
     if (!res) throw new Error("no reply");
     if (res.error) throw new Error(res.error);
   } catch (e) {

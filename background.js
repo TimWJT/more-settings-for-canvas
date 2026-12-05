@@ -95,7 +95,16 @@ browser.runtime.onStartup.addListener(() => syncExtraHost().catch(logError));
 browser.permissions.onAdded.addListener(() => syncExtraHost().catch(logError));
 browser.permissions.onRemoved.addListener(() => syncExtraHost().catch(logError));
 browser.storage.onChanged.addListener((changes, area) => {
-  if (area === 'sync' && 'host' in changes) syncExtraHost().catch(logError);
+  if (area === 'sync' && 'host' in changes) {
+    if (MSC_BROWSER === 'Firefox') {
+      const oldHost = mscCleanHost(changes.host.oldValue);
+      const newHost = mscCleanHost(changes.host.newValue);
+      if (oldHost && oldHost !== newHost && !mscIsBuiltInHost(oldHost)) {
+        browser.permissions.remove({ origins: [`https://${oldHost}/*`] }).catch(() => {});
+      }
+    }
+    syncExtraHost().catch(logError);
+  }
 });
 
 // ---------- 3. Downloads for the course file downloader ----------
@@ -147,7 +156,9 @@ async function handleDownload(msg) {
         const ok = url && url.protocol === 'https:' && mscIsCanvasHost(url.hostname, extra) && safeFilename(f.filename);
         if (!ok) { failed.push(filename); continue; }
         try {
-          await browser.downloads.download({ url: url.href, filename, conflictAction: 'uniquify', saveAs: false });
+          const opts = { url: url.href, filename, conflictAction: 'uniquify', saveAs: false };
+          if (MSC_BROWSER === 'Firefox' && msg.incognito) opts.incognito = true;
+          await browser.downloads.download(opts);
           queued++;
           if (f.id != null && /^\d+$/.test(String(f.id))) {
             done.push(f.id);

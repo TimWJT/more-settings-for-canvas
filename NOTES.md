@@ -1,4 +1,4 @@
-# Developer notes: More Settings for Canvas 1.1.2
+# Developer notes: More Settings for Canvas 1.1.5
 
 Clean-room rewrite, built 2026-11-12 from the feature spec, Canvas's public API docs and Tim's sibling add-ons only.
 
@@ -174,3 +174,18 @@ What changed for Chrome:
 Not tested in Chrome: anything behind a real Canvas login (real dashboard, planner, files, downloads of real files);
 Chrome's permission prompt for an extra Canvas address in a normal window; the toolbar popup itself (opened as a
 tab instead); the downloaded files' contents (the fake server has no file bodies).
+
+## Firefox audit fixes (v1.1.5, 2026-12-05)
+
+- `content/dark.js`: reverted text `color` writes in `check(el)` to immediate `setInline` (removed `fgCache` and
+  `pendingColor`, keeping `pendingBg` and `pendingBorders` batched) so `getComputedStyle(child).color` accurately sees
+  whether a child inherited its parent's colour vs. having an explicit dark colour rule.
+- `content/dark.js`: split `hoverChecked` into separate `hoverChecked` and `focusChecked` WeakSets (both cleared in
+  `stop()`), tracked `mouseover` vs `focusin` targets separately, and only added an element to its WeakSet inside
+  `flushHover()` when it still matches `:hover` or `:focus, :focus-within`.
+- `js/downloader.js` & `background.js`: added `permissions.onAdded`/`onRemoved` listeners so the Firefox sidebar
+  refreshes immediately on permission changes; pass `incognito: true` on Firefox Private Browsing downloads only
+  (omitted on Chrome); remove old custom-host permissions in `background.js`'s `storage.onChanged` on Firefox so
+  closing the popup during `permissions.request()` never orphans old host permissions.
+- `popup.js`: chained `.then(() => window.close(), fail)` on `browser.sidebarAction.open()` with sidebar-specific error
+  text instead of closing the popup synchronously.

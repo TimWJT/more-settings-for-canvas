@@ -28,15 +28,15 @@ var mscDark = globalThis.mscDark || (() => {
   let roots = [];          // subtrees waiting to be checked
   let walker = null;       // the subtree being checked now
   let bgCache = new Map(); // element -> effective background [r,g,b] (or null = unknown), for one run
-  let fgCache = new Map(); // element -> { orig, eff } text colour, for one run
   let idleId = 0;
   let timer = 0;
   let hoverRaf = 0;
   let hoverTarget = null;
-  let hoverChecked = new WeakSet(); // elements already checked on hover/focus while dark mode is active
+  let focusTarget = null;
+  let hoverChecked = new WeakSet(); // elements already checked on hover while dark mode is active
+  let focusChecked = new WeakSet(); // elements already checked on focus while dark mode is active
   let pendingBg = [];      // elements found this slice that get a dark background
   let pendingBorders = []; // [element, property] border colours to darken, written with the backgrounds
-  let pendingColor = [];   // [element, value] text colours to lighten, written with the backgrounds
   const afterHover = new Set(); // hovered when the pass reached them: checked again once the pointer leaves
   const saved = new WeakMap();   // element -> original inline values we replaced
   const frames = new WeakSet();  // iframes we listen to for (re)loads
@@ -145,28 +145,20 @@ var mscDark = globalThis.mscDark || (() => {
         if (lightLine(parse(cs.getPropertyValue(`border-${side}-color`)))) pendingBorders.push([el, `border-${side}-color`]);
       }
     }
-    const origFg = parse(cs.color);
-    if (!origFg || origFg[3] <= 0.3) return;
-    const pFg = fgCache.get(el.parentElement);
-    const sameFg = pFg && origFg[0] === pFg.orig[0] && origFg[1] === pFg.orig[1]
-      && origFg[2] === pFg.orig[2] && origFg[3] === pFg.orig[3];
-    let fg = sameFg ? pFg.eff : origFg;
+    const fg = parse(cs.color);
+    if (!fg || fg[3] <= 0.3) return;
     const ratio = contrast(fg, bg);
     if (dark && greyText(fg) && ratio < 4.5) {
       // Unreadable text gets the main text colour; faint-but-readable grey keeps its "secondary" look, just lighter.
       const link = el.localName === 'a';
       const want = link ? 'link' : ratio < 3 ? 'text' : 'muted';
-      const useWant = contrast(pal[want], bg) >= 4.5;
-      pendingColor.push([el, useWant ? `var(--msc-${want})` : 'var(--msc-text)']);
-      fg = useWant ? pal[want] : pal.text;
+      setInline(el, 'color', contrast(pal[want], bg) >= 4.5 ? `var(--msc-${want})` : 'var(--msc-text)');
     } else if (ratio < 3 && coloured(bg)) {
       // Text on a course colour or brand colour that our link/text colour made hard to read: white or near-black,
       // whichever reads better on that colour.
       const white = contrast([255, 255, 255], bg) >= contrast(pal.page, bg);
-      pendingColor.push([el, white ? 'var(--msc-white, #fff)' : 'var(--msc-page)']);
-      fg = white ? [255, 255, 255, 1] : pal.page;
+      setInline(el, 'color', white ? 'var(--msc-white, #fff)' : 'var(--msc-page)');
     }
-    fgCache.set(el, { orig: origFg, eff: fg });
   }
 
   // Skips media, svg, our own parts and anything editable (inline styles there would be saved into the content).
@@ -251,16 +243,13 @@ a:not(.btn, .Button, [role="button"]) { color: var(--msc-link) !important; }`;
     }
     for (const el of pendingBg) setInline(el, 'background-color', 'var(--msc-surface)');
     for (const [el, prop] of pendingBorders) setInline(el, prop, 'var(--msc-border)');
-    for (const [el, val] of pendingColor) setInline(el, 'color', val);
     pendingBg = [];
     pendingBorders = [];
-    pendingColor = [];
     const took = performance.now() - start;
     stats.ms += took;
     stats.slices++;
     if (walker || roots.length) { schedule(); return; }
     bgCache = new Map();   // colours can change between runs
-    fgCache = new Map();
     if (!stats.firstDone) {
       stats.firstDone = 1;
       stats.wall = Math.round(performance.now() - startedAt);
@@ -316,15 +305,15 @@ a:not(.btn, .Button, [role="button"]) { color: var(--msc-link) !important; }`;
     clearTimeout(timer);
     idleId = timer = hoverRaf = 0;
     hoverTarget = null;
+    focusTarget = null;
     hoverChecked = new WeakSet();
+    focusChecked = new WeakSet();
     roots = [];
     walker = null;
     pendingBg = [];
     pendingBorders = [];
-    pendingColor = [];
     afterHover.clear();
     bgCache = new Map();
-    fgCache = new Map();
     for (const el of document.querySelectorAll(`[${MARK}]`)) {
       const s = saved.get(el) || {};
       for (const prop of PROPS) {
@@ -349,9 +338,11 @@ a:not(.btn, .Button, [role="button"]) { color: var(--msc-link) !important; }`;
   // light grey only then. So when the pointer or focus reaches something, look at it (and a few parents) in that
   // state, and if it went light, tag it; canvas.css gives tagged elements a dark hover/focus colour instead.
   // Runs before the browser paints the hover, so there's no white flash, and each element is only tagged once.
-  function hoverCheck(el) {
-    if (hoverChecked.has(el)) return;
-    hoverChecked.add(el);
+  function hoverCheck(el, isFocus) {
+    const seen = isFocus ? focusChecked : hoverChecked;
+    if (seen.has(el)) return;
+    if (!el.matches(isFocus ? ':focus, :focus-within' : ':hover')) return;
+    seen.add(el);
     if (el.namespaceURI !== HTML_NS || SKIP.has(el.tagName)) return;
     if (el.hasAttribute(HOVER) || (el.getAttribute(MARK) || '').includes('b')) return;   // our inline background already wins over :hover
     const cs = getComputedStyle(el);
@@ -361,19 +352,27 @@ a:not(.btn, .Button, [role="button"]) { color: var(--msc-link) !important; }`;
     const fg = parse(cs.color);
     el.setAttribute(HOVER, fg && greyText(fg) && lum(fg) < 0.3 ? 'b c' : 'b');
   }
-  function flushHover() {
-    hoverRaf = 0;
-    const target = hoverTarget;
-    hoverTarget = null;
-    if (!active || !target || target.nodeType !== 1 || !target.isConnected) return;
+  function checkTarget(target, isFocus) {
+    if (!target || target.nodeType !== 1 || !target.isConnected) return;
     if (target.isContentEditable || target.closest(OWN)) return;
     for (let i = 0, el = target; i < 4 && el && el.nodeType === 1 && el !== root && el !== document.body; i++, el = el.parentElement) {
-      hoverCheck(el);
+      hoverCheck(el, isFocus);
     }
+  }
+  function flushHover() {
+    hoverRaf = 0;
+    const hTarget = hoverTarget;
+    const fTarget = focusTarget;
+    hoverTarget = null;
+    focusTarget = null;
+    if (!active) return;
+    checkTarget(hTarget, false);
+    checkTarget(fTarget, true);
   }
   function onPointer(e) {
     if (!active) return;
-    hoverTarget = e.target;
+    if (e.type === 'focusin') focusTarget = e.target;
+    else hoverTarget = e.target;
     if (!hoverRaf) hoverRaf = requestAnimationFrame(flushHover);
   }
   document.addEventListener('mouseover', onPointer, { capture: true, passive: true });

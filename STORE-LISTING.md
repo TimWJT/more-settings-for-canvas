@@ -114,7 +114,7 @@ The course file downloader opens in Chrome's side panel when the user clicks "Do
 
 2) All https sites: needed for the due-soon reminder card, a small card in the corner of other websites showing the user's own upcoming Canvas work. Chrome grants this at install because it's a content script. The script only reads the extension's saved reminders and draws them in a closed shadow root, so the site can't read them. It reads nothing from the page, sends nothing, and does nothing when reminders are off or nothing is due.
 
-3) The user's own school Canvas address (optional): if their school's Canvas isn't on instructure.com, they can type its address (like canvas.school.edu) in the popup. Chrome asks them to allow that one address, and the extension then registers its Canvas scripts there.
+3) The user's own school Canvas address (optional): if their school's Canvas isn't on instructure.com, they can type its address (like canvas.school.edu) in the popup and the extension registers its Canvas scripts for that one address. On Chrome, `https://*/*` is already granted at install for the cross-site reminder card above, so no extra host prompt is needed.
 
 **Are you using remote code?** No, I am not using remote code.
 

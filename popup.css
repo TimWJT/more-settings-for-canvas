@@ -124,7 +124,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 
 /* Checkbox sub-options */
 .checks { display: grid; gap: 2px; padding: 4px 0 0 2px; }
-.check { display: flex; align-items: center; gap: 10px; padding: 4px 0; cursor: pointer; font-size: 14.5px; }
+.check { position: relative; display: flex; align-items: center; gap: 10px; padding: 4px 0; cursor: pointer; font-size: 14.5px; }
 .check input { position: absolute; opacity: 0; width: 1px; height: 1px; }
 .check span.box {
   width: 20px; height: 20px; flex: none;

@@ -103,6 +103,7 @@ browser.storage.onChanged.addListener((changes, area) => {
 // Each part of "Canvas/CODE/01 Module/file.pdf" must be a real name: not empty, not "." or "..".
 function safeFilename(name) {
   if (typeof name !== 'string' || !name || name.length > 400) return false;
+  if (/[\u0000-\u001f]/.test(name)) return false;
   if (name.startsWith('/') || name.includes('\\') || /^[a-z]:/i.test(name)) return false;
   return name.split('/').every((part) => part.trim() !== '' && part !== '.' && part !== '..');
 }
@@ -129,26 +130,39 @@ async function handleDownload(msg) {
 
   const list = msg.files.slice(0, 3000);
   let i = 0;
-  await Promise.all(Array.from({ length: Math.min(4, list.length) }, async () => {
-    while (i < list.length) {
-      const f = list[i++];
-      const filename = typeof f?.filename === 'string' ? f.filename : '(no name)';
-      let url = null;
-      try { url = new URL(f.url); } catch { /* bad url */ }
-      const ok = url && url.protocol === 'https:' && mscIsCanvasHost(url.hostname, extra) && safeFilename(f.filename);
-      if (!ok) { failed.push(filename); continue; }
-      try {
-        await browser.downloads.download({ url: url.href, filename, conflictAction: 'uniquify', saveAs: false });
-        queued++;
-        if (f.id != null && /^\d+$/.test(String(f.id))) done.push(f.id);
-      } catch {
-        failed.push(filename);
+  let pendingDone = [];
+  const flushDone = () => {
+    if (!pendingDone.length) return Promise.resolve();
+    const batch = pendingDone;
+    pendingDone = [];
+    return recordDone(courseId, batch);
+  };
+  try {
+    await Promise.all(Array.from({ length: Math.min(4, list.length) }, async () => {
+      while (i < list.length) {
+        const f = list[i++];
+        const filename = typeof f?.filename === 'string' ? f.filename : '(no name)';
+        let url = null;
+        try { url = new URL(f.url); } catch { /* bad url */ }
+        const ok = url && url.protocol === 'https:' && mscIsCanvasHost(url.hostname, extra) && safeFilename(f.filename);
+        if (!ok) { failed.push(filename); continue; }
+        try {
+          await browser.downloads.download({ url: url.href, filename, conflictAction: 'uniquify', saveAs: false });
+          queued++;
+          if (f.id != null && /^\d+$/.test(String(f.id))) {
+            done.push(f.id);
+            pendingDone.push(f.id);
+            if (pendingDone.length >= 10) await flushDone().catch(logError);
+          }
+        } catch {
+          failed.push(filename);
+        }
       }
-    }
-  }));
-
-  // Remember which files were downloaded, so the list can tick them next time.
-  if (done.length) await recordDone(courseId, done);
+    }));
+  } finally {
+    // Remember which files were downloaded, so the list can tick them next time.
+    await flushDone().catch(logError);
+  }
   return { queued, failed, done };
 }
 

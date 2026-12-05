@@ -75,7 +75,7 @@
   // Canvas may start JSON with "while(1);" to stop other sites reading it; strip that before parsing.
   async function getJson(url) {
     const r = await fetch(url, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
-    if (!r.ok) throw new Error('Canvas said ' + r.status);
+    if (!r.ok) { const e = new Error('Canvas said ' + r.status); e.status = r.status; throw e; }
     const text = (await r.text()).replace(/^while\(1\);/, '');
     return { body: JSON.parse(text), link: r.headers.get('Link') };
   }
@@ -96,8 +96,10 @@
   // All pages of a list (up to 10 pages).
   async function getAll(path) {
     const out = [];
+    const seen = new Set();
     let url = new URL(path, ORIGIN).href;
-    for (let page = 0; url && page < 10; page++) {
+    for (let page = 0; url && page < 10 && !seen.has(url); page++) {
+      seen.add(url);
       const { body, link } = await getJson(url);
       if (!Array.isArray(body)) throw new Error('Unexpected reply');
       out.push(...body);
@@ -148,7 +150,12 @@
         planner.items = raw.map(fromPlanner).filter(Boolean);
         planner.state = 'ok';
       })
-      .catch(() => { planner.state = 'fail'; })
+      .catch((e) => {
+        planner.state = 'fail';
+        if (e?.status === 401 || e?.status === 403) {
+          browser.storage.local.set({ remindersBackoff: Date.now() + 30 * 60e3 }).catch(() => {});
+        }
+      })
       .then(() => {
         if (IS_DASHBOARD) { refreshCards(); refreshTodo(); }
         saveReminders();
@@ -235,8 +242,8 @@
     chunks.forEach((c, i) => { out['myTodos' + (i || '')] = c; });
     const stale = [];
     for (let i = chunks.length; i < 10; i++) stale.push('myTodos' + i);
-    data.myTodos = list;
     await browser.storage.sync.set(out);
+    data.myTodos = list;
     await browser.storage.sync.remove(stale);
     return true;
   }
@@ -522,7 +529,15 @@
   function mountTodo() {
     const want = on() && s.todo;
     if (!want) {
-      if (todo.el) { todo.el.remove(); todo.el = null; }
+      if (todo.el) {
+        hidePreview();
+        todo.el.remove();
+        todo.el = null;
+        todo.parts = null;
+        todo.menuKey = null;
+        todo.labelKey = null;
+        todo.formOpen = false;
+      }
       return;
     }
     if (todo.el?.isConnected) return;
@@ -921,11 +936,19 @@
     return (Math.max(L, bg) + 0.05) / (Math.min(L, bg) + 0.05) >= 4.5;
   }
 
-  function saveReminders() {
+  async function saveReminders() {
     if (planner.state !== 'ok' || !on() || !s.remind) return;
-    browser.storage.local.set({ remindersAt: Date.now() }).catch(() => {});
+    browser.storage.local.set({ remindersAt: Date.now(), remindersBackoff: 0 }).catch(() => {});
+    const latest = await browser.storage.sync.get('reminders')
+      .then((r) => (r.reminders?.v === 2 ? r.reminders : null), () => null);
+    if (!on() || !s.remind) return;
+    const old = new Map();
+    for (const r of [...(data.reminders?.items || []), ...(latest?.items || [])]) {
+      const prev = old.get(r.url);
+      if (!prev || (typeof r.hidden === 'number' && r.hidden > prev.hidden)) old.set(r.url, r);
+    }
+    if (latest) data.reminders = latest;
     const now = Date.now();
-    const old = new Map((data.reminders?.items || []).map((r) => [r.url, r]));
     let items = planner.items
       .filter((it) => WORK.has(it.type) && !it.complete && it.url && it.date > now && it.date <= now + 10 * DAY)
       .sort((a, b) => a.date - b.date)
@@ -933,7 +956,7 @@
       .map((it) => {
         const prev = old.get(it.url);
         const st = itemState(it.key);
-        const hidden = it.submitted || st.x || st.r ? -1 : prev && prev.hidden >= 0 ? prev.hidden : 0;
+        const hidden = it.submitted || st.x || st.r ? -1 : prev && prev.hidden >= 0 ? Math.max(0, prev.hidden) : 0;
         return { due: it.date, title: it.title.slice(0, 90), url: it.url, hidden };
       });
     while (items.length && mscItemSize('reminders', { v: 2, items }) > MSC_ITEM_LIMIT) items = items.slice(0, -1);
@@ -946,12 +969,16 @@
   // Away from the dashboard: refresh the reminders at most once an hour, a few seconds after the page loads.
   let reminderCheckStarted = false;
   function refreshRemindersLater() {
-    if (reminderCheckStarted) return;
+    if (reminderCheckStarted || location.pathname.startsWith('/login')) return;
     reminderCheckStarted = true;
     setTimeout(async () => {
       if (!on() || !s.remind) { reminderCheckStarted = false; return; }
-      const { remindersAt } = await browser.storage.local.get({ remindersAt: 0 }).catch(() => ({ remindersAt: 0 }));
-      if (Date.now() - remindersAt > 3600e3) loadPlanner();
+      const { remindersAt, remindersBackoff } = await browser.storage.local
+        .get({ remindersAt: 0, remindersBackoff: 0 })
+        .catch(() => ({ remindersAt: 0, remindersBackoff: 0 }));
+      const now = Date.now();
+      if (now < remindersBackoff) return;
+      if (now - remindersAt > 3600e3) loadPlanner();
     }, 4000);
   }
 
@@ -980,7 +1007,7 @@
     // Missing values (removed keys) fall back to defaults.
     for (const k of Object.keys(flat)) if (flat[k] === undefined && k in MSC_DEFAULTS) flat[k] = MSC_DEFAULTS[k];
     takeData(flat);
-    const mineChanged = Object.keys(changes).some((k) => /^myTodos\d?$/.test(k));
+    const mineChanged = IS_DASHBOARD && Object.keys(changes).some((k) => /^myTodos\d?$/.test(k));
     if (mineChanged) {
       browser.storage.sync.get(null).then((all) => { data.myTodos = readMyTodos(all); refreshTodo(); }).catch(() => {});
     }
@@ -999,9 +1026,10 @@
     if ('remind' in changes || 'on' in changes) saveReminders();
   });
 
-  browser.storage.sync.get(null).then((all) => {
+  const NON_DASHBOARD_KEYS = ['on', 'dark', 'compactCards', 'hideFeedback', 'remind', 'itemState', 'reminders'];
+  browser.storage.sync.get(IS_DASHBOARD ? null : NON_DASHBOARD_KEYS).then((all) => {
     takeData(all);
-    data.myTodos = readMyTodos(all);
+    if (IS_DASHBOARD) data.myTodos = readMyTodos(all);
     takeData(pending);
     loaded = true;
     apply();

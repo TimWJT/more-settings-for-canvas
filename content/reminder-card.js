@@ -67,6 +67,7 @@ var mscReminderUI = globalThis.mscReminderUI || (() => {
     stack.className = 'stack';
     stack.setAttribute('role', 'region');
     stack.setAttribute('aria-label', 'Canvas reminders');
+    stack.setAttribute('aria-live', 'polite');
     shadow.append(style, stack);
     shownUrls = new Set();
     // On <html>, not <body>, so it's not part of the page's body text.
@@ -110,7 +111,7 @@ var mscReminderUI = globalThis.mscReminderUI || (() => {
       const x = document.createElement('button');
       x.type = 'button';
       x.className = 'x';
-      x.setAttribute('aria-label', 'Dismiss reminder');
+      x.setAttribute('aria-label', `Dismiss reminder: ${c.title}`);
       x.title = 'Dismiss reminder';
       x.textContent = '×';
       x.addEventListener('click', () => { card.remove(); if (!stack.children.length) clear(); c.onDismiss?.(); });

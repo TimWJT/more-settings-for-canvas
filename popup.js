@@ -115,7 +115,7 @@ function rangeRow([key, label]) {
 }
 
 // "Download course files": opens the downloader in Firefox's sidebar (Chrome: side panel), straight from the click.
-function openFiles() {
+function openFiles(status) {
   if (browser.sidebarAction) {
     browser.sidebarAction.open();
     window.close();
@@ -123,13 +123,25 @@ function openFiles() {
   }
   // Chrome needs the window, and the call must happen during the click, so the id comes from when the popup opened.
   const panel = browser.sidePanel; // Chrome only (web-ext lint flags the API by name)
-  panel.open({ windowId: popupWindowId }).then(() => window.close(), (e) => console.warn('More Settings for Canvas:', e));
+  const fail = (e) => {
+    console.warn('More Settings for Canvas:', e);
+    if (status) {
+      status.textContent = "Couldn't open the side panel. Try again.";
+      status.classList.add('bad');
+      status.hidden = false;
+    }
+  };
+  const open = (windowId) => panel.open({ windowId }).then(() => window.close(), fail);
+  if (popupWindowId != null) open(popupWindowId);
+  else browser.windows.getCurrent().then((w) => open(w.id), fail);
 }
 
 function filesBlock() {
+  const status = h('p', { class: 'host-status', role: 'alert', hidden: true });
   return h('div', { class: 'files' },
-    h('button', { type: 'button', class: 'btn primary big', onclick: openFiles }, 'Download course files'),
-    h('small', { class: 'note' }, `Open a course in Canvas first. The list opens in the ${browser.sidebarAction ? 'sidebar' : 'side panel'}.`));
+    h('button', { type: 'button', class: 'btn primary big', onclick: () => openFiles(status) }, 'Download course files'),
+    h('small', { class: 'note' }, `Open a course in Canvas first. The list opens in the ${browser.sidebarAction ? 'sidebar' : 'side panel'}.`),
+    status);
 }
 
 // The one extra Canvas address (for schools not on instructure.com).

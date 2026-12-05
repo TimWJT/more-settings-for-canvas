@@ -9,13 +9,13 @@
   <header>
     <a id="back" href="../popup.html" title="Back to settings" aria-label="Back to settings">←</a>
     <h1 id="title">Download course files</h1>
-    <p id="status">Loading…</p>
+    <p id="status" role="status" aria-live="polite">Loading…</p>
   </header>
 
   <div id="toolbar" hidden>
-    <button id="all">All</button>
-    <button id="none">None</button>
-    <button id="new">Only new</button>
+    <button type="button" id="all">All</button>
+    <button type="button" id="none">None</button>
+    <button type="button" id="new">Only new</button>
     <span class="skip">
       <label><input type="checkbox" id="skipVideo" checked> Skip videos</label>
       <label><input type="checkbox" id="skipBig" checked> Skip VMs &amp; zips</label>
@@ -25,10 +25,11 @@
   <main id="list"></main>
 
   <footer id="footer" hidden>
-    <span id="summary"></span>
-    <button id="go" class="primary">Download</button>
+    <span id="summary" aria-live="polite"></span>
+    <button type="button" id="go" class="primary">Download</button>
   </footer>
 
+  <script src="../settings.js"></script>
   <script src="../js/downloader.js"></script>
 </body>
 </html>

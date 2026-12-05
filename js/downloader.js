@@ -9,39 +9,60 @@ let done = new Set();   // file ids downloaded before
 
 // In the sidebar the page stays open while you browse, so it follows whichever course tab you're on.
 const inSidebar = new URLSearchParams(location.search).has("sidebar");
+let winId = null;
 if (inSidebar) {
   document.body.classList.add("sidebar");
   $("back").hidden = true;
-  api.tabs.onActivated.addListener(refresh);
-  api.tabs.onUpdated.addListener((id, info, tab) => { if (tab.active && info.status === "complete") refresh(); });
+  api.windows.getCurrent().then((w) => { winId = w.id; }).catch(() => {});
+  api.tabs.onActivated.addListener((info) => {
+    if (winId == null || info.windowId === winId) refresh();
+  });
+  api.tabs.onUpdated.addListener((id, info, tab) => {
+    if (tab.active && (winId == null || tab.windowId === winId) && (info.status === "complete" || info.url)) refresh();
+  });
 }
+api.storage.onChanged.addListener((changes, area) => {
+  if (area === "sync" && ("on" in changes || "host" in changes)) refresh();
+});
 
 let scanning; // origin + ":" + courseId being shown or scanned; undefined until the first check
 let refreshSeq = 0; // incremented on every refresh() call so stale pre-scan awaits abort
 let scanSeq = 0;    // incremented whenever a new scan or reset begins
 refresh();
 
+function resetUI() {
+  $("title").textContent = "Download course files";
+  $("toolbar").hidden = true;
+  $("footer").hidden = true;
+  $("list").textContent = "";
+}
+
 async function refresh() {
   const myRefresh = ++refreshSeq;
   const [tab] = await api.tabs.query({ active: true, currentWindow: true });
   if (myRefresh !== refreshSeq) return;
-  const { host } = await api.storage.sync.get("host");
+  const { host, on } = await api.storage.sync.get({ host: "", on: true });
   if (myRefresh !== refreshSeq) return;
+  if (on === false) {
+    ++scanSeq;
+    scanning = undefined;
+    course = null;
+    resetUI();
+    return setStatus("Extension is turned off.");
+  }
   const m = tab?.url?.match(/^https:\/\/([^/]+)\/courses\/(\d+)/);
-  const onCanvas = m && ((m[1].endsWith(".instructure.com") || m[1] === "canvas.sydney.edu.au") || m[1] === host);
+  const onCanvas = m && (mscIsBuiltInHost(m[1]) || m[1] === host);
   const id = onCanvas ? m[2] : null;
   const key = onCanvas ? `https://${m[1]}:${m[2]}` : null;
-  if (scanning === key) return; // same course as before, so keep your ticks
   // Your own Canvas address only works once the browser has allowed access to it (asked when you saved it).
-  if (id && m[1] === host && !(await api.permissions.contains({ origins: [`https://${host}/*`] }))) {
+  // Without host permission, tab.url is omitted by the browser, so also check when !id && !tab.url.
+  const needHostCheck = (id && m[1] === host) || (!id && host && !mscIsBuiltInHost(host) && tab && !tab.url);
+  if (needHostCheck && !(await api.permissions.contains({ origins: [`https://${host}/*`] }))) {
     if (myRefresh !== refreshSeq) return;
     ++scanSeq;
     scanning = undefined;
     course = null;
-    $("title").textContent = "Download course files";
-    $("toolbar").hidden = true;
-    $("footer").hidden = true;
-    $("list").textContent = "";
+    resetUI();
     return setStatus(`${BROWSER} access to ${host} wasn't allowed. Click the toolbar icon and click Save next to your Canvas address to ask again.`);
   }
   if (myRefresh !== refreshSeq || scanning === key) return;
@@ -56,10 +77,7 @@ async function refresh() {
 }
 
 async function init(tab, courseId, seq) {
-  $("title").textContent = "Download course files";
-  $("toolbar").hidden = true;
-  $("footer").hidden = true;
-  $("list").textContent = "";
+  resetUI();
   if (!courseId) return setStatus(inSidebar ? "Open a Canvas course page and its files will show here." : "Open a Canvas course page first, then click this again.");
 
   setStatus("Reading modules…");
@@ -119,7 +137,17 @@ async function scanCourse(courseId) {
 
     const mods = await getAll(`${base}/courses/${courseId}/modules?include[]=items&per_page=100`);
     for (const mod of mods) {
-      if (!Array.isArray(mod.items)) mod.items = await getAll(`${base}/courses/${courseId}/modules/${mod.id}/items?per_page=100`);
+      if (Array.isArray(mod.items)) continue;
+      const url = `${base}/courses/${courseId}/modules/${mod.id}/items?per_page=100`;
+      try {
+        mod.items = await getAll(url);
+      } catch (e) {
+        if (e.status === 429) {
+          await new Promise((r) => setTimeout(r, 2000));
+          try { mod.items = await getAll(url); continue; } catch { /* skip module */ }
+        }
+        mod.items = [];
+      }
     }
 
     const jobs = [];
@@ -220,8 +248,11 @@ function render() {
       cb.dataset.m = mi;
       cb.dataset.f = fi;
       const tick = el("span", "tick");
-      tick.textContent = done.has(f.id) ? "✓" : "";
-      tick.title = done.has(f.id) ? "Downloaded before" : "";
+      if (done.has(f.id)) {
+        tick.textContent = "✓";
+        tick.title = "Downloaded before";
+        tick.setAttribute("aria-label", "Downloaded before");
+      }
       const name = el("span", "name");
       name.textContent = f.name;
       name.title = f.name;
@@ -282,6 +313,7 @@ function update() {
   document.querySelectorAll(".module").forEach((box) => {
     const all = [...box.querySelectorAll(".file input:not(:disabled)")];
     const head = box.querySelector(":scope > label input");
+    head.disabled = all.length === 0;
     head.checked = all.length > 0 && all.every((c) => c.checked);
     head.indeterminate = !head.checked && all.some((c) => c.checked);
   });
@@ -300,7 +332,7 @@ async function download() {
   const files = sel.map(({ mod, f }) => ({
     id: f.id,
     url: f.url,
-    filename: ["Canvas", clean(target.code), pad(mod.position) + " " + clean(mod.name), clean(f.name)].join("/"),
+    filename: ["Canvas", clean(target.code, 40), pad(mod.position) + " " + clean(mod.name, 56), clean(f.name, 100)].join("/"),
   }));
   let res;
   try {
@@ -319,17 +351,25 @@ async function download() {
   setStatus(`Started ${res.queued} downloads to Downloads/Canvas/${target.code}/` +
     (res.failed.length ? ` · ${res.failed.length} failed` : ""));
   boxes().forEach(({ cb, f }) => {
-    if (done.has(f.id)) cb.closest(".file").querySelector(".tick").textContent = "✓";
+    if (done.has(f.id)) {
+      const tick = cb.closest(".file").querySelector(".tick");
+      tick.textContent = "✓";
+      tick.title = "Downloaded before";
+      tick.setAttribute("aria-label", "Downloaded before");
+    }
   });
 }
 
 // Windows-safe file and folder names.
 // Long names are shortened before the extension, so "….pdf" stays a PDF.
-function clean(s) {
+function clean(s, maxLen = 100) {
   const safe = String(s).replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_").trim();
   const ext = safe.match(/\.[a-z0-9]{1,5}$/i)?.[0] || "";
-  const stem = safe.slice(0, safe.length - ext.length).slice(0, 120 - ext.length).replace(/[. ]+$/, "");
-  return ((stem + ext).replace(/[. ]+$/, "").trim()) || "file";
+  let stem = safe.slice(0, safe.length - ext.length).slice(0, Math.max(1, maxLen - ext.length)).replace(/^[. ]+|[. ]+$/g, "");
+  if (!stem) stem = "file";
+  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(stem)) stem = "_" + stem;
+  const out = (stem + ext).replace(/[. ]+$/, "").trim();
+  return /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(out) ? "_" + out : out || "file";
 }
 function pad(n) { return String(n ?? 0).padStart(2, "0"); }
 function fmtSize(b) {

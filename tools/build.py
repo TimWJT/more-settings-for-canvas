@@ -69,7 +69,6 @@ def source_files():
 def chrome_manifest(m):
     m = json.loads(json.dumps(m))
     m.pop('browser_specific_settings', None)
-    m.pop('optional_host_permissions', None)
     assert len(CHROME_DESCRIPTION) <= 132, len(CHROME_DESCRIPTION)
     m['description'] = CHROME_DESCRIPTION
     m['icons'] = PNG_ICONS

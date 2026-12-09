@@ -49,7 +49,7 @@ const TABS = [
   {
     id: 'more', label: 'More',
     cards: [
-      { title: 'Reminders', switches: [['remind', 'Show reminders', 'On other sites when work is due soon']] },
+      { title: 'Reminders', remind: true },
       { title: 'Course files', files: true },
       { wide: true, title: 'Canvas address', host: true },
     ],
@@ -58,6 +58,8 @@ const TABS = [
 
 const $ = (id) => document.getElementById(id);
 const save = (obj) => browser.storage.sync.set(obj);
+// Tells the background to update which scripts run where (after the address or the Reminders switch changes).
+const syncScripts = (extra = {}) => browser.runtime.sendMessage({ type: 'sync', ...extra }).catch(() => {});
 let current = { ...MSC_DEFAULTS };
 let canvasTab = null;     // the active tab, if it's a Canvas page
 let startedOn = true;     // power state when the popup opened
@@ -128,11 +130,10 @@ function openFiles(status) {
     browser.sidebarAction.open().then(() => window.close(), fail);
     return;
   }
-  // Chrome needs the window, and the call must happen during the click, so the id comes from when the popup opened.
+  // Chrome needs the window, and the call must happen during the click, so the id comes from when the popup opened
+  // (or "the current window", -2, which also stays inside the click).
   const panel = browser.sidePanel; // Chrome only (web-ext lint flags the API by name)
-  const open = (windowId) => panel.open({ windowId }).then(() => window.close(), fail);
-  if (popupWindowId != null) open(popupWindowId);
-  else browser.windows.getCurrent().then((w) => open(w.id), fail);
+  panel.open({ windowId: popupWindowId ?? browser.windows.WINDOW_ID_CURRENT }).then(() => window.close(), fail);
 }
 
 function filesBlock() {
@@ -141,6 +142,71 @@ function filesBlock() {
     h('button', { type: 'button', class: 'btn primary big', onclick: () => openFiles(status) }, 'Download course files'),
     h('small', { class: 'note' }, `Open a course in Canvas first. The list opens in the ${browser.sidebarAction ? 'sidebar' : 'side panel'}.`),
     status);
+}
+
+// "Show reminders": the card on other sites needs access to all websites, asked for from this switch (only then does
+// the browser warn about all websites). The switch shows on only while reminders are on AND that access is given.
+const ALL_SITES = { origins: ['https://*/*'] };
+let showRemind = () => {};
+function remindBlock() {
+  const input = h('input', { type: 'checkbox', role: 'switch', 'aria-describedby': 'remind-status' });
+  const status = h('p', { class: 'host-status', id: 'remind-status', role: 'status' });
+  const allow = h('button', { type: 'button', class: 'btn primary', hidden: true }, 'Allow other sites');
+  let allowed = false;
+  let checked = false;   // the access check has answered
+  let asking = false;    // the browser's question is open
+  showRemind = (text = '', bad = false) => {
+    if (asking && !text) return;
+    const wants = current.remind !== false;
+    input.checked = wants && allowed;
+    allow.hidden = !(wants && !allowed && text === '' && checked);
+    status.textContent = text || (wants && !allowed && checked
+      ? `${MSC_BROWSER} isn't allowing other sites, so no reminders show.` : '');
+    status.classList.toggle('bad', bad || (wants && !allowed && checked));
+  };
+  browser.permissions.contains(ALL_SITES).then((ok) => { allowed = ok; checked = true; showRemind(); }, () => {});
+  const ask = () => {
+    // Must be asked straight from the click. Firefox may close the popup for its question: remind is saved first,
+    // and the background turns the card on when access is given.
+    const asked = browser.permissions.request(ALL_SITES);
+    asking = true;
+    save({ remind: true });
+    asked.then((ok) => {
+      asking = false;
+      allowed = ok;
+      if (!ok) {
+        save({ remind: false });
+        current.remind = false;
+        return showRemind(`${MSC_BROWSER} access wasn't allowed, so reminders stay off.`, true);
+      }
+      current.remind = true;
+      syncScripts();
+      showRemind('On. Cards show on other sites when work is due within 10 days.');
+    }, () => {
+      asking = false;
+      save({ remind: false });
+      current.remind = false;
+      showRemind(`${MSC_BROWSER} access wasn't allowed, so reminders stay off.`, true);
+    });
+  };
+  input.addEventListener('change', () => {
+    if (input.checked) { input.checked = false; ask(); return; }
+    current.remind = false;
+    save({ remind: false }).then(() => syncScripts());
+    showRemind();
+  });
+  allow.addEventListener('click', ask);
+  browser.permissions.onRemoved?.addListener(() => {
+    browser.permissions.contains(ALL_SITES).then((ok) => { allowed = ok; showRemind(); }, () => {});
+  });
+  return h('div', {},
+    h('label', { class: 'row' },
+      h('span', { class: 'switch' }, input, h('span', { 'aria-hidden': 'true' })),
+      h('span', { class: 'label' },
+        h('span', { class: 'name' }, 'Show reminders'),
+        h('small', {}, `On other sites when work is due soon. ${MSC_BROWSER} asks to allow all websites.`))),
+    status,
+    allow);
 }
 
 // The one extra Canvas address (for schools not on instructure.com).
@@ -153,8 +219,8 @@ function hostBlock() {
   const status = h('p', { class: 'host-status', id: 'host-status', role: 'status' });
   const setStatus = (text, bad = false) => { status.textContent = text; status.classList.toggle('bad', bad); };
 
-  // Giving back access to an old address is done by the background when `host` changes (Firefox only: in Chrome the
-  // reminder card's https://*/* match already covers every site, so Chrome refuses to remove it).
+  // Giving back access to an old address is done by the background (Firefox only: Chrome can't remove one address
+  // from an all-sites grant).
   const denied = (prev) => setStatus(`${MSC_BROWSER} access wasn't allowed, so it wasn't saved.` +
     (prev && !mscIsBuiltInHost(prev) ? ` Still using ${prev}.` : '') + ' Click Save to ask again.', true);
   const saveHost = () => {
@@ -162,7 +228,7 @@ function hostBlock() {
     const host = mscCleanHost(input.value);
     if (host === null) return setStatus('Type just the address, like canvas.school.edu', true);
     if (host === '') {
-      save({ host: '' });
+      save({ host: '' }).then(() => syncScripts({ oldHost: prev, newHost: '' }));
       return setStatus('Removed. Only instructure.com and canvas.sydney.edu.au are used now.');
     }
     if (mscIsBuiltInHost(host)) {
@@ -178,7 +244,7 @@ function hostBlock() {
     asked.then((ok) => {
       browser.storage.local.remove('pendingHost').catch(() => {});
       if (!ok) { input.value = prev; return denied(prev); }
-      save({ host });
+      save({ host }).then(() => syncScripts({ oldHost: prev, newHost: host }));
       setStatus('Saved. Reload your Canvas tab.');
     }, () => {
       browser.storage.local.remove('pendingHost').catch(() => {});
@@ -213,6 +279,7 @@ function card(c) {
     ...(c.switches || []).map(switchRow),
     checks,
     range,
+    c.remind ? remindBlock() : null,
     c.files ? filesBlock() : null,
     c.host ? hostBlock() : null);
 }
@@ -297,6 +364,7 @@ browser.storage.onChanged.addListener((changes, area) => {
       else el.checked = !!current[k];
     }
   }
+  if ('remind' in changes) showRemind();
   renderInactive();
   showPower();
 });

@@ -47,8 +47,9 @@ It works on `*.instructure.com` and `canvas.sydney.edu.au`. For another school's
 - Settings, notes, labels, your own to-dos and upcoming due dates are kept in the browser's `storage.sync`. If you use
   Firefox Sync they're synced (encrypted) to your other Firefox computers; in Chrome, if Chrome sync is on, they're
   synced through your Google account. Otherwise they stay on this computer.
-- In Firefox and Chrome, the add-on asks for access to all websites (shown in Chrome as "read and change all your data
-  on all websites"). That's only so the reminder card can appear on other sites; it reads nothing from those pages.
+- Access to all websites is only asked for when you turn on "Show reminders" (Chrome shows it as "read and change all
+  your data on all websites"). That's only so the reminder card can appear on other sites; it reads nothing from those
+  pages. With reminders off, nothing runs outside Canvas.
 - Reminders on other sites are drawn inside a closed shadow root, so the site you're on can't read the titles or links.
 - On Canvas pages a one-character dark mode flag (`mscv-dark`) is kept in the page's localStorage so the page
   doesn't flash white before settings load.

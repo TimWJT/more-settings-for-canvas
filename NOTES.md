@@ -1,4 +1,4 @@
-# Developer notes: More Settings for Canvas 1.1.5
+# Developer notes: More Settings for Canvas 1.1.7
 
 Rewrite built fresh on 2026-11-12 from a feature list, Canvas's public API docs and Tim's sibling add-ons. The old AGPL
 add-on was looked at only to compare behaviour (see "Dark mode vs the old add-on's" below); none of its code was copied.
@@ -191,7 +191,7 @@ tab instead); the downloaded files' contents (the fake server has no file bodies
 - `popup.js`: chained `.then(() => window.close(), fail)` on `browser.sidebarAction.open()` with sidebar-specific error
   text instead of closing the popup synchronously.
 
-## Audit fixes (2026-12-09, version not bumped)
+## Audit fixes (2026-12-09, released as 1.1.6)
 
 - Downloader: Canvas throttles with `403 Forbidden (Rate Limit Exceeded)` (or 429). `getJson` in `scanCourse` now
   retries those 3 times (1 s, 2 s, 4 s or `Retry-After`), spotting them by the body text or
@@ -214,3 +214,21 @@ tab instead); the downloaded files' contents (the fake server has no file bodies
   `data_collection_permissions`; no `gecko_android` key added since that would mark it Android-compatible),
   `tools/test_chrome.py` 44/44. `tools/test_canvas.py` (Firefox) not run: Selenium isn't installed.
 
+
+## Chrome audit fixes (2026-12-09, 1.1.7)
+
+- Reminders on other sites are opt-in. No static `https://*/*` content script any more: `background.js` registers
+  `reminders` (`scripting.registerContentScripts`, `https://*/*` minus Canvas hosts and the extra address) only while
+  `remind` is on and `permissions.contains('https://*/*')`. The popup's Reminders switch asks for all-sites access from
+  the click, saves `remind: true` first (Firefox may close the popup), and goes back off if refused. On but not allowed
+  (an update from 1.1.6, or access removed later): the popup says so and shows "Allow other sites". A fresh install stores
+  `remind: false`, so no warning shows there. Chrome now keeps `optional_host_permissions` (build.py no longer strips it).
+- The background no longer listens to `storage.onChanged` (it woke Chrome's service worker on every notes keystroke).
+  The popup sends `{type: 'sync', oldHost, newHost}` after saving the address or the Reminders switch; the Firefox
+  old-address permission removal moved into that handler.
+- Planner request has `end_date` (now + 60 days) and `per_page=100`.
+- Side panel opens with `windows.WINDOW_ID_CURRENT` when the window id is unknown (stays inside the click).
+- Address box focus ring uses `outline: 2px solid transparent` (visible in forced colours).
+- `tools/test_chrome.py` has a fresh-install pass on the unmodified build (no all-sites access, nothing injected on
+  example.com, plain off switch, "Allow other sites" when remind is on) and checks the switch registers/unregisters.
+  49/49 pass in Chrome 158.

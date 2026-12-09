@@ -222,7 +222,10 @@
     if (planner.state !== 'idle' || !isCanvasPage()) return;
     planner.state = 'loading';
     const start = new Date(Date.now() - PAST_DAYS * DAY).toISOString();
-    getAll(`/api/v1/planner/items?start_date=${encodeURIComponent(start)}&per_page=75`)
+    // Cards and the to-do list show at most 10 items and reminders cover 10 days, so 60 days ahead is plenty
+    // (without an end date Canvas pages through the whole rest of term).
+    const end = new Date(Date.now() + 60 * DAY).toISOString();
+    getAll(`/api/v1/planner/items?start_date=${encodeURIComponent(start)}&end_date=${encodeURIComponent(end)}&per_page=100`)
       .then((raw) => {
         planner.items = raw.map(fromPlanner).filter(Boolean);
         planner.state = 'ok';

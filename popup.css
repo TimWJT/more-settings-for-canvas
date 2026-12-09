@@ -219,6 +219,6 @@ body.off #rest { opacity: .35; filter: grayscale(1); transition: opacity .15s ea
   border-radius: var(--radius-sm);
   padding: 7px 10px;
 }
-.host-row input:focus-visible { outline: none; border-color: var(--accent); }
+.host-row input:focus-visible { outline: 2px solid transparent; border-color: var(--accent); }
 .host-status { color: var(--muted); font-size: 12.5px; min-height: 1.35em; }
 .host-status.bad { color: var(--error); }

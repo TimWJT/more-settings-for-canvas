@@ -2,8 +2,9 @@
 // Chrome runs this as a service worker (after settings.js) and names the API `chrome`.
 globalThis.browser ??= chrome;
 // More Settings for Canvas - background (event page).
-// Three jobs: move old settings to the new names once, run the Canvas scripts on the extra address the user saved,
-// and start downloads for the course file downloader. No work happens on wake-up other than these listeners.
+// Four jobs: move old settings to the new names once, run the Canvas scripts on the extra address the user saved,
+// run the reminder card on other sites only while reminders are on and allowed, and start downloads for the course
+// file downloader. No work happens on wake-up other than these listeners.
 
 // ---------- 1. One-time migration of the old add-on's settings ----------
 
@@ -48,50 +49,76 @@ async function migrate() {
   if (remove.length) await browser.storage.sync.remove(remove);
 }
 
-// ---------- 2. Canvas scripts on the extra address ----------
+// ---------- 2. Canvas scripts on the extra address, and the reminder card on other sites ----------
 
 const EXTRA_ID = 'extra-canvas';
+const REMIND_ID = 'reminders';
+const ALL_SITES = 'https://*/*';
+const BUILT_IN = ['https://*.instructure.com/*', 'https://canvas.sydney.edu.au/*'];
 
-// Makes the registered scripts match the saved address (or removes them). Safe to call any number of times.
+// Makes the registered scripts match the saved settings (or removes them). Safe to call any number of times.
 // Runs one at a time: saving the address and granting access fire together, and two overlapping runs
 // could both register (duplicate id) or one could remove what the other just added.
 let syncing = Promise.resolve();
-function syncExtraHost() {
-  syncing = syncing.then(syncExtraHostNow, syncExtraHostNow);
+function syncScripts() {
+  syncing = syncing.then(syncScriptsNow, syncScriptsNow);
   return syncing;
 }
-async function syncExtraHostNow() {
-  const { host } = await browser.storage.sync.get({ host: '' });
+
+// Registers `script` under its id, or removes it when `script` is null. Skips the work when it's already the same.
+async function setScript(id, script) {
+  const [existing] = await browser.scripting.getRegisteredContentScripts({ ids: [id] });
+  if (existing) {
+    const same = script && JSON.stringify(existing.matches) === JSON.stringify(script.matches)
+      && JSON.stringify(existing.excludeMatches || []) === JSON.stringify(script.excludeMatches || []);
+    if (same) return;
+    await browser.scripting.unregisterContentScripts({ ids: [id] });
+  }
+  if (script) await browser.scripting.registerContentScripts([{ id, allFrames: false, ...script }]);
+}
+
+async function syncScriptsNow() {
+  const { host, remind } = await browser.storage.sync.get({ host: '', remind: MSC_DEFAULTS.remind });
   const clean = mscCleanHost(host);
-  let wanted = null;
+  let extra = null;
   if (clean && !mscIsBuiltInHost(clean)) {
     const origin = `https://${clean}/*`;
-    // Only register where Firefox has given us access, otherwise registering fails or does nothing.
-    if (await browser.permissions.contains({ origins: [origin] })) wanted = origin;
+    // Only register where the browser has given us access, otherwise registering fails or does nothing.
+    if (await browser.permissions.contains({ origins: [origin] })) extra = origin;
   }
-  const existing = await browser.scripting.getRegisteredContentScripts({ ids: [EXTRA_ID] });
-  if (existing.length) {
-    if (wanted && existing[0].matches.length === 1 && existing[0].matches[0] === wanted) return;
-    await browser.scripting.unregisterContentScripts({ ids: [EXTRA_ID] });
-  }
-  if (!wanted) return;
-  await browser.scripting.registerContentScripts([{
-    id: EXTRA_ID,
-    matches: [wanted],
+  await setScript(EXTRA_ID, extra && {
+    matches: [extra],
     css: ['canvas.css'],
     js: ['settings.js', 'content/reminder-card.js', 'content/dark.js', 'content/canvas.js'],
     runAt: 'document_start',
-    allFrames: false,
-  }]);
+  });
+  // The reminder card runs on other sites only while reminders are on and the user has allowed all websites
+  // (asked from the Reminders switch). Off or not allowed: nothing is injected anywhere outside Canvas.
+  const allSites = remind !== false && await browser.permissions.contains({ origins: [ALL_SITES] });
+  await setScript(REMIND_ID, allSites && {
+    matches: [ALL_SITES],
+    excludeMatches: extra ? [...BUILT_IN, extra] : BUILT_IN,
+    js: ['settings.js', 'content/reminder-card.js', 'content/reminders.js'],
+    runAt: 'document_idle',
+  });
 }
 
 function logError(e) { console.error('More Settings for Canvas:', e); }
 
+// Reminders on other sites need all-sites access, asked for from the popup's switch. A new install starts with them off
+// (unless sync already brought a choice from another computer), so the popup shows a plain off switch. An update keeps
+// the user's choice: if access isn't given yet, the popup offers "Allow other sites".
+async function firstInstall() {
+  const { remind } = await browser.storage.sync.get('remind');
+  if (remind === undefined) await browser.storage.sync.set({ remind: false });
+}
+
 browser.runtime.onInstalled.addListener(async (details) => {
   if (details.reason === 'install' || details.reason === 'update') await migrate().catch(logError);
-  syncExtraHost().catch(logError);
+  if (details.reason === 'install') await firstInstall().catch(logError);
+  syncScripts().catch(logError);
 });
-browser.runtime.onStartup.addListener(() => syncExtraHost().catch(logError));
+browser.runtime.onStartup.addListener(() => syncScripts().catch(logError));
 // The popup saves a new address only after access is given. If the browser closed the popup while asking, the
 // address is still waiting in storage.local (pendingHost): save it here once access to it has been given.
 async function savePendingHost() {
@@ -105,22 +132,9 @@ async function savePendingHost() {
   }
 }
 browser.permissions.onAdded.addListener(() => {
-  savePendingHost().catch(logError);
-  syncExtraHost().catch(logError);
+  savePendingHost().catch(logError).then(() => syncScripts()).catch(logError);
 });
-browser.permissions.onRemoved.addListener(() => syncExtraHost().catch(logError));
-browser.storage.onChanged.addListener((changes, area) => {
-  if (area === 'sync' && 'host' in changes) {
-    if (MSC_BROWSER === 'Firefox') {
-      const oldHost = mscCleanHost(changes.host.oldValue);
-      const newHost = mscCleanHost(changes.host.newValue);
-      if (oldHost && oldHost !== newHost && !mscIsBuiltInHost(oldHost)) {
-        browser.permissions.remove({ origins: [`https://${oldHost}/*`] }).catch(() => {});
-      }
-    }
-    syncExtraHost().catch(logError);
-  }
-});
+browser.permissions.onRemoved.addListener(() => syncScripts().catch(logError));
 
 // ---------- 3. Downloads for the course file downloader ----------
 
@@ -193,6 +207,20 @@ async function handleDownload(msg) {
 }
 
 browser.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (sender.id !== browser.runtime.id) return undefined;
+  // The popup changed the address or the Reminders switch. (A message, not a storage listener: in Chrome a storage
+  // listener would wake the service worker on every notes keystroke and cross-off.)
+  if (msg?.type === 'sync') {
+    if (MSC_BROWSER === 'Firefox') {
+      // Give back access to the old address (Chrome can't remove part of an all-sites grant).
+      const oldHost = mscCleanHost(msg.oldHost);
+      if (oldHost && oldHost !== mscCleanHost(msg.newHost) && !mscIsBuiltInHost(oldHost)) {
+        browser.permissions.remove({ origins: [`https://${oldHost}/*`] }).catch(() => {});
+      }
+    }
+    syncScripts().then(() => sendResponse(true), (e) => { logError(e); sendResponse(false); });
+    return true;
+  }
   if (!msg || msg.type !== 'download') return undefined;
   // Only the downloader page inside this add-on may ask for downloads.
   const page = browser.runtime.getURL('html/downloader.html');

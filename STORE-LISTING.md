@@ -43,8 +43,8 @@ Leave "This add-on has a Privacy Policy" unticked. It collects nothing.
 ## Notes for the reviewer
 - No build step and no minified code. The files you upload are the source.
 - Network requests only go to the user's own Canvas site (same origin as the page), using their existing Canvas session, to read the planner, courses, course colours, item details and file lists. Nothing is sent anywhere else.
-- Permissions: `storage` (settings), `scripting` (runs the Canvas scripts on the one extra Canvas address the user types, after Firefox asks them; and lets the downloader read the open course), `downloads` (course files, only https URLs on Canvas hosts, from the add-on's own downloader page). `optional_host_permissions` (`https://*/*`) is only requested for that one custom Canvas address, and is revoked if the user clears or replaces it.
-- Separately, the static `content_scripts` entry on `https://*/*` (`content/reminders.js`) only reads the add-on's saved reminders and draws them in a closed shadow root; it reads nothing from the page. It is still injected on every https page: 2 s after load (or when a background tab is first shown) it reads the saved settings once from `storage.sync`, and when reminders are off or nothing is due it stops there, with no timer and nothing drawn.
+- Permissions: `storage` (settings), `scripting` (runs the Canvas scripts on the one extra Canvas address the user types, after Firefox asks them; and lets the downloader read the open course), `downloads` (course files, only https URLs on Canvas hosts, from the add-on's own downloader page). `optional_host_permissions` (`https://*/*`) is requested in two cases, each from a click: for the one custom Canvas address (only that origin), and for all sites when the user turns on "Show reminders".
+- The reminder card (`content/reminders.js`) is not a static content script. `background.js` registers it with `scripting.registerContentScripts` on `https://*/*` only while reminders are on and all-sites access is granted, and unregisters it when either goes. It only reads the add-on's saved reminders and draws them in a closed shadow root; it reads nothing from the page. 2 s after load (or when a background tab is first shown) it reads the saved settings once from `storage.sync`; when nothing is due it stops there, with no timer and nothing drawn.
 - Dark mode is a stylesheet (`canvas.css`, active while `<html>` has `data-mscv-dark`) plus `content/dark.js`, which sets an inline dark background or light text colour only on near-white/light-grey parts the stylesheet doesn't cover, and removes those again when dark mode is turned off. It runs in idle time and only looks at newly added elements after the first pass. `content/canvas.js` keeps a one-character flag (`mscv-dark`) in the Canvas page's localStorage so the page doesn't flash white before settings load.
 - HTML from Canvas (item descriptions for the hover preview) is turned into plain text with DOMParser + textContent; no innerHTML is used anywhere.
 
@@ -67,7 +67,7 @@ What it does:
 • Due-soon reminders in the corner of other websites, which those sites can't read
 • Download course files by module from the side panel, with "only new files" and skipping videos and zips
 
-Works on instructure.com Canvas sites and canvas.sydney.edu.au, plus one other Canvas address you can add. Chrome will say it can read all websites: that's only so the reminder card can appear on other sites, and the card reads nothing from them. No data is collected and nothing is sent anywhere except your own Canvas site (and Chrome sync, if you have it on).
+Works on instructure.com Canvas sites and canvas.sydney.edu.au, plus one other Canvas address you can add. Reminders on other sites are optional: Chrome asks you to allow all websites only when you turn them on, and the card reads nothing from those sites. No data is collected and nothing is sent anywhere except your own Canvas site (and Chrome sync, if you have it on).
 
 Unofficial. Not made by or affiliated with Instructure. Canvas is a trademark of Instructure, Inc.
 
@@ -94,11 +94,11 @@ Makes Canvas (the Instructure learning platform) easier to use: a dark mode, wor
 
 **Permission justification: storage**
 
-Saves the user's settings, dashboard notes, labels, their own to-dos and upcoming due dates (for reminders) in Chrome's storage.sync. If the user has Chrome sync on, Chrome copies them to their other computers through their Google account; otherwise they stay on this one. The extension itself sends them to no server.
+Saves the user's settings, dashboard notes, labels, their own to-dos and upcoming due dates (for reminders) in Chrome's storage.sync. If the user has Chrome sync on, Chrome copies them to their other computers through their Google account; otherwise they stay on this one. It also keeps small caches in local storage: which course files were already downloaded, the Canvas profile's time zone, and when reminders were last refreshed. The extension itself sends none of it to any server.
 
 **Permission justification: scripting**
 
-Two uses. 1) If the user types their school's own Canvas address (one not on instructure.com), the extension registers its Canvas scripts for that one address, after the user allows access. 2) The course file downloader reads the list of modules and files from the Canvas course tab the user has open.
+Three uses. 1) If the user types their school's own Canvas address (one not on instructure.com), the extension registers its Canvas scripts for that one address, after the user allows access. 2) The course file downloader reads the list of modules and files from the Canvas course tab the user has open. 3) When the user turns on "Show reminders" and allows all websites, the extension registers the small reminder card script on other https sites; turning reminders off unregisters it.
 
 **Permission justification: downloads**
 
@@ -112,9 +112,9 @@ The course file downloader opens in Chrome's side panel when the user clicks "Do
 
 1) Canvas sites (*.instructure.com, canvas.sydney.edu.au): the extension adds its stylesheet and scripts there for dark mode, due work on course cards, the to-do list and notes, and reads the user's planner, courses and course colours from that same Canvas site using the user's existing login. Nothing is sent anywhere else.
 
-2) All https sites: needed for the due-soon reminder card, a small card in the corner of other websites showing the user's own upcoming Canvas work. Chrome grants this at install because it's a content script. The script only reads the extension's saved reminders and draws them in a closed shadow root, so the site can't read them. It reads nothing from the page and sends nothing. When reminders are off or nothing is due, its only work is one read of the extension's own saved settings a couple of seconds after the page loads; it draws nothing and sets no timer.
+2) All https sites (optional, asked only when the user turns on "Show reminders" in the popup): needed for the due-soon reminder card, a small card in the corner of other websites showing the user's own upcoming Canvas work. Nothing runs on other sites until the user allows this, and turning reminders off stops it. The script only reads the extension's saved reminders and draws them in a closed shadow root, so the site can't read them. It reads nothing from the page and sends nothing. When nothing is due, its only work is one read of the extension's own saved settings a couple of seconds after the page loads; it draws nothing and sets no timer.
 
-3) The user's own school Canvas address (optional): if their school's Canvas isn't on instructure.com, they can type its address (like canvas.school.edu) in the popup and the extension registers its Canvas scripts for that one address. On Chrome, `https://*/*` is already granted at install for the cross-site reminder card above, so no extra host prompt is needed.
+3) The user's own school Canvas address (optional): if their school's Canvas isn't on instructure.com, they can type its address (like canvas.school.edu) in the popup and the extension asks Chrome for access to that one address, then registers its Canvas scripts there.
 
 **Are you using remote code?** No, I am not using remote code.
 

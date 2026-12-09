@@ -55,9 +55,11 @@ def main():
         ext = pathlib.Path(tmp) / 'ext'
         shutil.copytree(BUILD, ext)
         m = json.loads((ext / 'manifest.json').read_text(encoding='utf-8'))
-        m['host_permissions'].append('https://127.0.0.1/*')
+        # ... and all websites, as for a user who turned on "Show reminders" and clicked Allow.
+        m['host_permissions'] += ['https://127.0.0.1/*', 'https://*/*']
         (ext / 'manifest.json').write_text(json.dumps(m, indent=2), encoding='utf-8')
         with sync_playwright() as p:
+            run_fresh(p, pathlib.Path(tmp) / 'fresh', headed)
             run(p, ext, pathlib.Path(tmp) / 'profile', headed)
     finally:
         server.terminate()
@@ -66,19 +68,56 @@ def main():
     sys.exit(1 if fails else 0)
 
 
-def run(p, ext, prof, headed):
-    # Chrome no longer takes --load-extension, so the build is loaded over the DevTools protocol.
-    ctx = p.chromium.launch_persistent_context(
+def launch(p, prof, headed):
+    return p.chromium.launch_persistent_context(
         str(prof), channel='chrome', headless=not headed, viewport={'width': 1300, 'height': 900},
         ignore_https_errors=True, accept_downloads=True,
         ignore_default_args=['--disable-extensions'], args=['--enable-unsafe-extension-debugging'])
+
+
+def run_fresh(p, prof, headed):
+    """The unmodified build in a new profile: no all-sites access, so nothing may run outside Canvas."""
+    ctx = launch(p, prof, headed)
+    cdp = ctx.browser.new_browser_cdp_session()
+    eid = cdp.send('Extensions.loadUnpacked', {'path': str(BUILD)})['id']
+    sw = next((w for w in ctx.service_workers if eid in w.url), None) or ctx.wait_for_event('serviceworker', timeout=10000)
+    time.sleep(1.5)
+    st = sw.evaluate("""async () => ({
+      all: await chrome.permissions.contains({ origins: ['https://*/*'] }),
+      scripts: (await chrome.scripting.getRegisteredContentScripts()).map(s => s.id),
+      remind: (await chrome.storage.sync.get('remind')).remind })""")
+    check('Fresh install: no all-sites access, no reminder script, reminders off', st == {'all': False, 'scripts': [], 'remind': False}, st)
+    other = ctx.new_page()
+    other.goto('https://example.com/', wait_until='domcontentloaded')
+    other.wait_for_timeout(2600)
+    check('Fresh install: nothing injected on example.com', other.evaluate("!document.querySelector('msc-reminders')"))
+    pop = ctx.new_page()
+    pop.goto(f'chrome-extension://{eid}/popup.html')
+    pop.wait_for_selector('.tab')
+    pop.click('#tab-more')
+    pop.wait_for_timeout(300)
+    ui = pop.evaluate("""() => { const b = document.querySelector('#panel-more .card input[role=switch]');
+      return [b.checked, document.getElementById('remind-status').textContent] }""")
+    check('Fresh install: Reminders switch off, no warning', ui == [False, ''], ui)
+    pop.evaluate("chrome.storage.sync.set({ remind: true })")   # like an update from a version that had reminders on
+    pop.wait_for_timeout(300)
+    ui = pop.evaluate("""() => [document.getElementById('remind-status').textContent,
+      !document.querySelector('#panel-more .btn.primary:not(.big)').hidden]""")
+    check('Reminders on but not allowed: popup says so and offers Allow', "isn't allowing" in ui[0] and ui[1], ui)
+    pop.screenshot(path=str(ROOT / 'dist' / 'test-popup-remind-allow.png'), full_page=True)
+    ctx.close()
+
+
+def run(p, ext, prof, headed):
+    # Chrome no longer takes --load-extension, so the build is loaded over the DevTools protocol.
+    ctx = launch(p, prof, headed)
     cdp = ctx.browser.new_browser_cdp_session()
     first = ctx.pages[0] if ctx.pages else ctx.new_page()
     eid = cdp.send('Extensions.loadUnpacked', {'path': str(ext)})['id']
     print('Chrome', ctx.browser.version, 'extension id', eid)
     sw = next((w for w in ctx.service_workers if eid in w.url), None) or ctx.wait_for_event('serviceworker', timeout=10000)
     check('Background service worker runs settings.js + background.js',
-          sw.url.endswith('/background-sw.js') and sw.evaluate('typeof MSC_DEFAULTS + typeof syncExtraHost') == 'objectfunction', sw.url)
+          sw.url.endswith('/background-sw.js') and sw.evaluate('typeof MSC_DEFAULTS + typeof syncScripts') == 'objectfunction', sw.url)
     errors = []
     sync = lambda keys=None: sw.evaluate('(k) => chrome.storage.sync.get(k)', keys)
     sync_set = lambda obj: sw.evaluate('(o) => chrome.storage.sync.set(o)', obj)
@@ -95,7 +134,7 @@ def run(p, ext, prof, headed):
 
     # ---------- extra Canvas address -> registered content scripts ----------
     sync_set({'host': '127.0.0.1'})
-    time.sleep(1.5)
+    sw.evaluate('syncScripts()')   # what the popup's 'sync' message does after saving an address
     reg = sw.evaluate('chrome.scripting.getRegisteredContentScripts()')
     check('Extra address: content scripts registered', any(r['matches'] == ['https://127.0.0.1/*'] for r in reg), reg)
 
@@ -229,6 +268,25 @@ def run(p, ext, prof, headed):
 
     # ---------- reminders on another site ----------
     now = int(time.time() * 1000)
+    reg = "async () => (await chrome.scripting.getRegisteredContentScripts()).map(s => s.id).sort().join()"
+    sync_set({'remind': True})
+    pop = ctx.new_page()
+    pop.goto(f'chrome-extension://{eid}/popup.html')
+    pop.wait_for_selector('.tab')
+    pop.click('#tab-more')
+    sw_ids = lambda: sw.evaluate(reg)
+    pop.wait_for_timeout(300)
+    rs = pop.locator('#panel-more .card').first.locator('input[role=switch]')
+    rs.click(force=True)   # off
+    pop.wait_for_timeout(600)
+    off_ids = sw_ids()
+    rs.click(force=True)   # on (access already given, so no prompt)
+    pop.wait_for_timeout(800)
+    on_ids = sw_ids()
+    check('Reminders switch: off unregisters, on registers the all-sites script',
+          off_ids == 'extra-canvas' and on_ids == 'extra-canvas,reminders' and sync('remind').get('remind') is True,
+          (off_ids, on_ids, pop.inner_text('#remind-status')))
+    pop.close()
     sync_set({'remind': True, 'reminders': {'v': 2, 'items': [
         {'due': now + 2 * 86400000, 'title': 'SECRET essay title', 'url': FAKE + '/courses/101/assignments/11', 'hidden': 0}]}})
     other = ctx.new_page()

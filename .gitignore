@@ -1,3 +1,4 @@
-web-ext-artifacts/
+releases/
 node_modules/
 dist/
+docs/audits/

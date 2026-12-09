@@ -2,10 +2,11 @@
 
     python tools/build.py
 
-Writes:
-  dist/firefox.zip   the add-on as it is in the repo (the same files `web-ext build` packs)
-  dist/chrome.zip    the Chrome Web Store package
-  dist/chrome/       the same Chrome files unpacked, for chrome://extensions > Load unpacked
+Writes (X.Y.Z = the version in manifest.json):
+  releases/X.Y.Z/firefox.zip   the add-on as it is in the repo (the same files `web-ext build` packs), for AMO
+  releases/X.Y.Z/chrome.zip    the Chrome Web Store package
+  dist/chrome/                 the same Chrome files unpacked, for chrome://extensions > Load unpacked (and the tests)
+Each version keeps its own folder, so older builds stay next to each other.
 
 The code is shared. settings.js and background.js start with `globalThis.browser ??= chrome`,
 so the same `browser.*` calls work in both. Only Chrome's manifest.json differs:
@@ -38,7 +39,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 DIST = ROOT / 'dist'
 PNG_ICONS = {s: f'icons/icon-{s}.png' for s in ('16', '32', '48', '128')}
 # web-ext's own defaults, plus this script's output and the Chrome-only icons.
-ALWAYS_SKIP = ['node_modules', 'web-ext-artifacts', 'dist', 'icons', '*.zip', '*.xpi']
+ALWAYS_SKIP = ['node_modules', 'web-ext-artifacts', 'releases', 'docs', 'dist', 'icons', '*.zip', '*.xpi']
 
 
 def ignore_patterns():
@@ -103,10 +104,11 @@ def write_zip(path, entries):
 
 def main():
     manifest = json.loads((ROOT / 'manifest.json').read_text(encoding='utf-8'))
-    DIST.mkdir(exist_ok=True)
+    out = ROOT / 'releases' / manifest['version']
+    out.mkdir(parents=True, exist_ok=True)
 
     ff = [(f.as_posix(), (ROOT / f).read_bytes()) for f in source_files()]
-    write_zip(DIST / 'firefox.zip', ff)
+    write_zip(out / 'firefox.zip', ff)
 
     cm, extra = chrome_manifest(manifest)
     cr = [(n, d) for n, d in ff if n != 'manifest.json']
@@ -114,7 +116,7 @@ def main():
     cr += [(rel, (ROOT / rel).read_bytes()) for rel in PNG_ICONS.values()]
     cr += list(extra.items())
     cr.sort()
-    write_zip(DIST / 'chrome.zip', cr)
+    write_zip(out / 'chrome.zip', cr)
 
     unpacked = DIST / 'chrome'
     shutil.rmtree(unpacked, ignore_errors=True)
@@ -122,7 +124,8 @@ def main():
         (unpacked / name).parent.mkdir(parents=True, exist_ok=True)
         (unpacked / name).write_bytes(data)
 
-    print(f"version {manifest['version']}: dist/firefox.zip ({len(ff)} files), dist/chrome.zip ({len(cr)} files)")
+    v = manifest['version']
+    print(f"version {v}: releases/{v}/firefox.zip ({len(ff)} files), releases/{v}/chrome.zip ({len(cr)} files), dist/chrome/")
 
 
 if __name__ == '__main__':

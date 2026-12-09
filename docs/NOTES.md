@@ -143,8 +143,8 @@ the same course id). The AGPL fork itself is archived and no longer shipped, so 
 
 ## Chrome (2026-12-04)
 
-One codebase, two packages: `python tools/build.py` writes `dist/firefox.zip` and `dist/chrome.zip` (+ unpacked
-`dist/chrome/`). The Firefox package is unchanged: same 15 files as `web-ext-artifacts/more_settings_for_canvas-1.1.3.zip`,
+One codebase, two packages: `python tools/build.py` writes `releases/<version>/firefox.zip` and `chrome.zip` (+ unpacked
+`dist/chrome/`). The Firefox package is unchanged: same 15 files as `releases/1.1.3/firefox.zip`,
 `npx web-ext lint` still 0 errors, 0 notices, 2 warnings, `tools/test_canvas.py` still 63/63.
 
 What changed for Chrome:

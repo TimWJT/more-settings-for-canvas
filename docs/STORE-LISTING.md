@@ -50,7 +50,7 @@ Leave "This add-on has a Privacy Policy" unticked. It collects nothing.
 
 # Chrome Web Store
 
-Paste these into the Chrome Web Store developer dashboard (https://chrome.google.com/webstore/devconsole). Upload `dist/chrome.zip` (build it with `python tools/build.py`).
+Paste these into the Chrome Web Store developer dashboard (https://chrome.google.com/webstore/devconsole). Upload `releases/<version>/chrome.zip` (build it with `python tools/build.py`).
 
 ## Store listing tab
 

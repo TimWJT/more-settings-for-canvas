@@ -105,11 +105,33 @@ async function init(tab, courseId, seq) {
 async function scanCourse(courseId) {
   const origin = location.origin;
   const base = origin + "/api/v1";
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  // Canvas throttles with "403 Forbidden (Rate Limit Exceeded)" (or 429) once its per-user request budget
+  // (X-Rate-Limit-Remaining) runs out. That isn't a locked file: wait and try again (1 s, 2 s, 4 s, or Retry-After).
+  function isThrottled(status, text, headers) {
+    if (status === 429) return true;
+    if (status !== 403) return false;
+    const left = parseFloat(headers.get("X-Rate-Limit-Remaining"));
+    return /rate limit exceeded/i.test(text) || (Number.isFinite(left) && left < 1);
+  }
   // Canvas starts JSON with "while(1);" when you're logged in with a cookie; strip it before parsing.
+  // Errors carry .status and .throttled (still rate-limited after the retries).
   async function getJson(url) {
-    const r = await fetch(url, { credentials: "same-origin", headers: { Accept: "application/json" } });
-    if (!r.ok) { const e = new Error(r.status + " on " + new URL(url).pathname); e.status = r.status; throw e; }
-    return { body: JSON.parse((await r.text()).replace(/^while\(1\);/, "")), link: r.headers.get("Link") };
+    for (let attempt = 0; ; attempt++) {
+      const r = await fetch(url, { credentials: "same-origin", headers: { Accept: "application/json" } });
+      const text = await r.text();
+      if (r.ok) return { body: JSON.parse(text.replace(/^while\(1\);/, "")), link: r.headers.get("Link") };
+      const throttled = isThrottled(r.status, text, r.headers);
+      if (throttled && attempt < 3) {
+        const after = Number(r.headers.get("Retry-After"));
+        await wait(after > 0 && after <= 30 ? after * 1000 : 1000 * 2 ** attempt + Math.random() * 500);
+        continue;
+      }
+      const e = new Error(r.status + (throttled ? " (rate limited)" : "") + " on " + new URL(url).pathname);
+      e.status = r.status;
+      e.throttled = throttled;
+      throw e;
+    }
   }
   // Next page from the Link header, only if it stays on this Canvas site.
   function nextLink(header) {
@@ -143,12 +165,10 @@ async function scanCourse(courseId) {
       const url = `${base}/courses/${courseId}/modules/${mod.id}/items?per_page=100`;
       try {
         mod.items = await getAll(url);
-      } catch (e) {
-        if (e.status === 429) {
-          await new Promise((r) => setTimeout(r, 2000));
-          try { mod.items = await getAll(url); continue; } catch { /* skip module */ }
-        }
+      } catch {
+        // Still failing after the rate-limit retries (or another error): show the module as failed, not as empty.
         mod.items = [];
+        mod.failed = true;
       }
     }
 
@@ -169,21 +189,19 @@ async function scanCourse(courseId) {
       const f = byId.get(String(it.content_id));
       if (f) fileInfo[it.id] = f; else missing.push(it);
     }
+    // 4 at a time: Canvas charges extra for requests running in parallel, so more would just hit its rate limit.
     let i = 0;
-    await Promise.all(Array.from({ length: 6 }, async () => {
+    await Promise.all(Array.from({ length: 4 }, async () => {
       while (i < missing.length) {
         const it = missing[i++];
         const url = `${base}/courses/${courseId}/files/${it.content_id}`;
         try {
           fileInfo[it.id] = (await getJson(url)).body;
         } catch (e) {
-          // Canvas says 401/403 when a file is locked to you. Anything else (rate limit, server or network error)
-          // isn't a lock: wait and try a rate-limited file once more, then show it as "couldn't load".
-          if (e.status === 429) {
-            await new Promise((r) => setTimeout(r, 2000));
-            try { fileInfo[it.id] = (await getJson(url)).body; continue; } catch (e2) { e = e2; }
-          }
-          fileInfo[it.id] = e.status === 401 || e.status === 403 ? { locked_for_user: true } : { failed: true };
+          // A plain 401/403 means the file is locked to you. Rate limits (already retried by getJson), server or
+          // network errors aren't a lock: show those as "couldn't load".
+          const locked = (e.status === 401 || e.status === 403) && !e.throttled;
+          fileInfo[it.id] = locked ? { locked_for_user: true } : { failed: true };
         }
       }
     }));
@@ -207,6 +225,7 @@ async function scanCourse(courseId) {
       modules: mods.map((mod) => ({
         name: mod.name,
         position: mod.position,
+        failed: !!mod.failed,
         files: mod.items.filter((it) => it.type === "File").map((it) => {
           const f = fileInfo[it.id] || {};
           return {
@@ -218,7 +237,7 @@ async function scanCourse(courseId) {
             failed: !!f.failed,
           };
         }),
-      })).filter((mod) => mod.files.length),
+      })).filter((mod) => mod.files.length || mod.failed),
     };
   } catch (e) {
     return { error: e.message };
@@ -227,8 +246,10 @@ async function scanCourse(courseId) {
 
 function render() {
   const total = course.modules.reduce((n, m) => n + m.files.length, 0);
+  const failedMods = course.modules.filter((m) => m.failed).length;
   $("title").textContent = course.code;
-  setStatus(`${total} files in ${course.modules.length} modules. Saves to Downloads/Canvas/${course.code}/`);
+  setStatus(`${total} files in ${course.modules.length - failedMods} modules. Saves to Downloads/Canvas/${course.code}/` +
+    (failedMods ? ` · ${failedMods} module${failedMods === 1 ? "" : "s"} couldn't load (Canvas busy?). Reload the course page to try again.` : ""));
   $("toolbar").hidden = false;
   $("footer").hidden = false;
 
@@ -241,6 +262,11 @@ function render() {
     modCb.type = "checkbox";
     head.append(modCb, text(mod.name));
     box.append(head);
+    if (mod.failed) {
+      const row = el("p", "file locked");
+      row.textContent = "Couldn't load this module's files.";
+      box.append(row);
+    }
 
     mod.files.forEach((f, fi) => {
       const row = el("label", "file" + (f.locked ? " locked" : ""));

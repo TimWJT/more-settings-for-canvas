@@ -16,6 +16,9 @@
     planner_note: 'p', calendar_event: 'e', assessment_request: 'r', sub_assignment: 's' };
   const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const DAY = 86400e3;
+  // How far back the planner is read: past-due work (cards' "Include past-due work", to-do's "Show past-due work")
+  // only shows if it was due within this many days.
+  const PAST_DAYS = 21;
 
   // ---------- First paint: dark mode before Canvas draws anything ----------
   // The page's localStorage is read synchronously, so there's no white flash. storage.sync confirms it a moment later.
@@ -117,6 +120,80 @@
     } catch { return null; }
   }
 
+  // ---------- Is this page really Canvas? ----------
+  // Every Canvas page is drawn inside <div id="application" class="ic-app">. Other Instructure sites on
+  // *.instructure.com (the known ones are left out in the manifest too) don't have it, so no API call is made there.
+  // Known only once the page has been parsed; before that it says no without remembering it.
+  let canvasPage = null;
+  function isCanvasPage() {
+    if (canvasPage !== null) return canvasPage;
+    if (document.readyState === 'loading') return false;
+    canvasPage = !!(document.getElementById('application') || document.querySelector('.ic-app'));
+    return canvasPage;
+  }
+
+  // ---------- Time zone: due times are shown in the Canvas profile's zone, not the computer's ----------
+  // undefined = the browser's own zone (used until the profile's zone is known, or if it can't be read).
+  let zoneName;
+  let zoneFmt = new Intl.DateTimeFormat('en-US', { year: 'numeric', month: 'numeric', day: 'numeric',
+    hour: 'numeric', minute: 'numeric', hourCycle: 'h23' });
+  function setZone(name) {
+    if (typeof name !== 'string' || !name || name === zoneName) return false;
+    try {
+      zoneFmt = new Intl.DateTimeFormat('en-US', { timeZone: name, year: 'numeric', month: 'numeric', day: 'numeric',
+        hour: 'numeric', minute: 'numeric', hourCycle: 'h23' });
+    } catch { return false; }   // not a zone this browser knows
+    zoneName = name;
+    return true;
+  }
+  // Wall-clock parts of a timestamp in the Canvas zone: { y, mo (0-11), d, h, mi }.
+  function zoned(t) {
+    const o = {};
+    for (const part of zoneFmt.formatToParts(t)) o[part.type] = part.value;
+    return { y: +o.year, mo: +o.month - 1, d: +o.day, h: +o.hour % 24, mi: +o.minute };
+  }
+  // The other way: a date and time typed in the Canvas zone -> timestamp (two steps settle any DST change).
+  function fromZoned(y, mo, d, h, mi) {
+    const want = Date.UTC(y, mo, d, h, mi);
+    let t = want;
+    for (let i = 0; i < 2; i++) {
+      const z = zoned(t);
+      t += want - Date.UTC(z.y, z.mo, z.d, z.h, z.mi);
+    }
+    return t;
+  }
+  // Canvas puts the profile's zone in the page's ENV script ("TIMEZONE":"Australia/Sydney"); reading it costs no
+  // request. Otherwise /api/v1/users/self/profile has it. Cached per Canvas site for a day in storage.local.
+  function zoneFromPage() {
+    for (const sc of document.querySelectorAll('script:not([src])')) {
+      const text = sc.textContent;
+      const i = text.indexOf('"TIMEZONE":"');
+      if (i < 0) continue;
+      const m = text.slice(i + 12, i + 80).match(/^([A-Za-z0-9_+\-/]+)"/);
+      if (m) return m[1];
+    }
+    return null;
+  }
+  let zoneLoading = false;
+  async function loadTimeZone() {
+    if (zoneLoading || !isCanvasPage()) return;
+    zoneLoading = true;
+    const key = 'tz:' + ORIGIN;
+    let name = zoneFromPage();
+    if (!name) {
+      const cached = (await browser.storage.local.get(key).catch(() => ({})))[key];
+      if (cached && typeof cached.z === 'string' && Date.now() - cached.at < DAY) name = cached.z;
+      else {
+        name = await getJson(new URL('/api/v1/users/self/profile', ORIGIN).href)
+          .then((r) => r.body?.time_zone, () => null);
+        // A failure is remembered too ('' = use the browser's zone), so it isn't asked again on every visit.
+        if (typeof name !== 'string') name = '';
+        browser.storage.local.set({ [key]: { z: name, at: Date.now() } }).catch(() => {});
+      }
+    }
+    if (setZone(name)) { refreshCards(); refreshTodo(); }
+  }
+
   // ---------- Planner items (shared by course cards, the to-do list and reminders) ----------
   const planner = { state: 'idle', items: [] };   // state: idle | loading | ok | fail
 
@@ -142,9 +219,9 @@
   }
 
   function loadPlanner() {
-    if (planner.state !== 'idle') return;
+    if (planner.state !== 'idle' || !isCanvasPage()) return;
     planner.state = 'loading';
-    const start = new Date(Date.now() - 7 * DAY).toISOString();
+    const start = new Date(Date.now() - PAST_DAYS * DAY).toISOString();
     getAll(`/api/v1/planner/items?start_date=${encodeURIComponent(start)}&per_page=75`)
       .then((raw) => {
         planner.items = raw.map(fromPlanner).filter(Boolean);
@@ -170,13 +247,19 @@
       .map((a) => (a.getAttribute('href') || '').match(/\/courses\/(\d+)/)?.[1]).filter(Boolean);
   }
 
-  function loadCourses() {
-    if (coursesLoading) return;
+  // The list barely changes, so it's read at most once an hour per Canvas site (coursesAt:<origin> in storage.local)
+  // while a saved list exists; other dashboard visits use the saved list and make no request.
+  async function loadCourses() {
+    if (coursesLoading || !isCanvasPage()) return;
     coursesLoading = true;
+    const key = 'coursesAt:' + ORIGIN;
+    const at = (await browser.storage.local.get(key).catch(() => ({})))[key] || 0;
+    if (Object.keys(data.courses).length && Date.now() - at < 3600e3) return;   // stays "loading": once per page
     Promise.all([
       getAll('/api/v1/courses?per_page=100&enrollment_state=active'),
       getJson(new URL('/api/v1/users/self/colors', ORIGIN).href).then((r) => r.body).catch(() => ({})),
     ]).then(([list, colours]) => {
+      browser.storage.local.set({ [key]: Date.now() }).catch(() => {});
       const custom = (colours && colours.custom_colors) || {};
       const onCards = new Set(cardCourseIds());
       // Courses on the dashboard first, then the newest terms.
@@ -255,9 +338,10 @@
   }
 
   // ---------- Text for dates ----------
-  function clock(d) {
-    const h = d.getHours();
-    const m = String(d.getMinutes()).padStart(2, '0');
+  // z: parts from zoned()
+  function clock(z) {
+    const h = z.h;
+    const m = String(z.mi).padStart(2, '0');
     return s.todo24h ? `${String(h).padStart(2, '0')}:${m}` : `${h % 12 || 12}:${m}${h < 12 ? 'am' : 'pm'}`;
   }
   // "in 3d" / "2h ago"
@@ -276,13 +360,13 @@
   }
   // "Mar 3 at 5:00pm (in 2 days)"
   function longDate(t) {
-    const d = new Date(t);
-    return `${MONTHS[d.getMonth()]} ${d.getDate()} at ${clock(d)} (${longRelative(t - Date.now())})`;
+    const z = zoned(t);
+    return `${MONTHS[z.mo]} ${z.d} at ${clock(z)} (${longRelative(t - Date.now())})`;
   }
   function cardDate(t) {
     if (s.cardRelative) return shortRelative(t - Date.now());
-    const d = new Date(t);
-    return s.cardDayFirst ? `${d.getDate()}/${d.getMonth() + 1}` : `${d.getMonth() + 1}/${d.getDate()}`;
+    const z = zoned(t);
+    return s.cardDayFirst ? `${z.d}/${z.mo + 1}` : `${z.mo + 1}/${z.d}`;
   }
 
   // ---------- Small DOM helpers ----------
@@ -335,6 +419,8 @@
 
   // Called when settings load or change, and while Canvas is still drawing the dashboard.
   function dashboard() {
+    if (!isCanvasPage()) return;
+    if (on() && (s.cardDue || s.todo)) loadTimeZone();
     if (on() && (s.cardDue || s.todo || s.remind)) loadPlanner();
     if (on() && s.todo) loadCourses();
     mountNotes();
@@ -647,7 +733,10 @@
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
       const title = name.value.trim();
-      const when = date.value ? new Date(`${date.value}T${time.value || '23:59'}`).getTime() : NaN;
+      // Typed in the Canvas profile's time zone, like the dates shown in the list.
+      const dm = date.value.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+      const tm = (time.value || '23:59').match(/^(\d{2}):(\d{2})/);
+      const when = dm && tm ? fromZoned(+dm[1], +dm[2] - 1, +dm[3], +tm[1], +tm[2]) : NaN;
       if (!title) { error.textContent = 'Type a name.'; name.focus(); return; }
       if (!Number.isFinite(when)) { error.textContent = 'Pick a date.'; date.focus(); return; }
       if (when <= Date.now()) { error.textContent = 'Pick a time in the future.'; date.focus(); return; }
@@ -973,6 +1062,7 @@
     reminderCheckStarted = true;
     setTimeout(async () => {
       if (!on() || !s.remind) { reminderCheckStarted = false; return; }
+      if (!isCanvasPage()) return;
       const { remindersAt, remindersBackoff } = await browser.storage.local
         .get({ remindersAt: 0, remindersBackoff: 0 })
         .catch(() => ({ remindersAt: 0, remindersBackoff: 0 }));

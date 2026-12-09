@@ -1,6 +1,8 @@
 // More Settings for Canvas - due-soon reminders on every other https site.
 // Waits ~2 s after the page loads, then checks once a minute and whenever the saved reminders change.
 // It only redraws when the set of cards (or their "Due in" text) actually changed.
+// Tabs in the background (e.g. dozens restored at browser start) do nothing until they're first shown, and the
+// minute timer stops while the tab is hidden. With reminders off or none due, the only work is one storage read.
 (() => {
   'use strict';
   if (window.top !== window) return;   // top frame only
@@ -20,7 +22,7 @@
   }
 
   function check() {
-    if (!s || hidden) { syncTimer(false); return; }
+    if (!s || hidden || document.hidden) { syncTimer(false); return; }
     // Canvas itself (the saved extra address loads this script too) shows its own to-do list, and canvas.js draws the
     // example card there, so leave the card alone instead of clearing it.
     if (location.hostname === s.host || mscIsBuiltInHost(location.hostname)) {
@@ -47,17 +49,28 @@
     mscReminderUI.show(cards);
   }
 
+  let loading = false;
   async function start() {
     startTimer = 0;
-    if (hidden) return;
+    if (hidden || document.hidden || loading || s) return;   // a hidden tab starts when it's first shown
+    loading = true;
     try {
       s = await browser.storage.sync.get({ on: true, remind: true, host: '', reminders: null });
     } catch {
       return;
+    } finally {
+      loading = false;
     }
     if (hidden) return;
     check();
   }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { syncTimer(false); return; }
+    if (hidden) return;
+    if (s) check();
+    else if (!startTimer) start();
+  });
 
   browser.storage.onChanged.addListener((changes, area) => {
     if (area !== 'sync' || !s) return;

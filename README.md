@@ -20,11 +20,12 @@ Every feature is a switch in the toolbar popup ("Canvas Settings"). The round po
 - **Dark mode**: only the white and light-grey parts of Canvas turn dark and the text is made readable. Course
   colours, coloured buttons and labels, photos and videos keep their exact colours.
 - **Work due on course cards**: under each dashboard card, the next few assignments, quizzes and discussions, as
-  "in 3d" or a date. Click a due date to cross it off.
+  "in 3d" or a date. Click a due date to cross it off. Past-due work (if switched on) goes back 21 days. Dates and
+  times use the time zone set in your Canvas profile.
 - **To-do list**: replaces the dashboard's right sidebar. To do / Done views, announcements, a menu on each item
   (remove, cross off, add a label), your own to-dos with "+ Add", and a details preview when you hover.
 - **Dashboard notes**: a notes box above your courses that saves as you type.
-- **Compact cards** and **hide recent feedback**.
+- **Shrink course cards** (shorter card tops) and **hide recent feedback**.
 - **Reminders**: when something is due soon, a small card shows in the corner of other websites.
 - **Download course files**: a sidebar lists a course's files by module and downloads the ones you tick to
   `Downloads/Canvas/<course>/`.
@@ -41,7 +42,8 @@ It works on `*.instructure.com` and `canvas.sydney.edu.au`. For another school's
 
 - Collects no data and sends nothing anywhere. There are no servers, analytics or remote code.
 - The only network requests go to your own Canvas site, with your normal Canvas login, to read your planner,
-  courses, course colours and (for the preview and the downloader) item details and files.
+  courses, course colours, your profile's time zone (only if the page doesn't already say it) and (for the preview
+  and the downloader) item details and files.
 - Settings, notes, labels, your own to-dos and upcoming due dates are kept in the browser's `storage.sync`. If you use
   Firefox Sync they're synced (encrypted) to your other Firefox computers; in Chrome, if Chrome sync is on, they're
   synced through your Google account. Otherwise they stay on this computer.

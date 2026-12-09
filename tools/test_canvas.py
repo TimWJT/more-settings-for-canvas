@@ -85,7 +85,7 @@ try:
     title = d.find_element(By.CSS_SELECTOR, "h1").text
     check("popup title", title == "Canvas Settings", title)
     d.save_screenshot(os.path.join(OUT, "v2-popup-dashboard.png"))
-    d.find_element(By.XPATH, "//span[@class='name' and text()='Compact cards']").click()
+    d.find_element(By.XPATH, "//span[@class='name' and text()='Shrink course cards']").click()
     time.sleep(0.4)
     d.switch_to.window(web_handle)
     check("switch saves (compactCards)", sync_get('"compactCards"').get("compactCards") is True)

@@ -1,6 +1,7 @@
 # Developer notes: More Settings for Canvas 1.1.5
 
-Clean-room rewrite, built 2026-11-12 from the feature spec, Canvas's public API docs and Tim's sibling add-ons only.
+Rewrite built fresh on 2026-11-12 from a feature list, Canvas's public API docs and Tim's sibling add-ons. The old AGPL
+add-on was looked at only to compare behaviour (see "Dark mode vs the old add-on's" below); none of its code was copied.
 
 ## Verified (2026-11-12, headless Firefox 160)
 
@@ -96,8 +97,8 @@ Tests for all four are on `/darktest`. Still unseen: logged-in pages (dashboard,
   its iframe, LTI tools, course content with its own colours. Pale tints (light yellow/blue notes, gradebook state
   colours) are kept light on purpose; check they don't look out of place.
 - The extra address flow in a normal (non-test) Firefox: Save -> Firefox asks -> "Saved. Reload your Canvas tab."
-  If the permission prompt closes the popup, the address is still saved and the background registers it once
-  access is given.
+  The address is only saved once access is given (saying no keeps the old one). If the permission prompt closes the
+  popup, the address waits in `storage.local.pendingHost` and the background saves it from `permissions.onAdded`.
 - Course file downloader end to end (the course scan is now tested against the fake API; the real downloads aren't).
 - Speed on a real Canvas page. On the fake pages dark.js's first pass took ~1 ms on the dashboard (9 elements
   checked, cards come later through the observer) and 80-91 ms of work in 14-16 idle slices (~160 ms wall time) on a
@@ -189,3 +190,27 @@ tab instead); the downloaded files' contents (the fake server has no file bodies
   closing the popup during `permissions.request()` never orphans old host permissions.
 - `popup.js`: chained `.then(() => window.close(), fail)` on `browser.sidebarAction.open()` with sidebar-specific error
   text instead of closing the popup synchronously.
+
+## Audit fixes (2026-12-09, version not bumped)
+
+- Downloader: Canvas throttles with `403 Forbidden (Rate Limit Exceeded)` (or 429). `getJson` in `scanCourse` now
+  retries those 3 times (1 s, 2 s, 4 s or `Retry-After`), spotting them by the body text or
+  `X-Rate-Limit-Remaining` < 1; only a plain 401/403 means "locked". A module whose items still can't load shows as
+  failed (row + status line), not as empty. Per-file lookups run 4 at a time (was 6).
+- Non-Canvas Instructure hosts (www., status., community., support., learn., info., bare instructure.com) are in the
+  manifest's `exclude_matches` and in `MSC_NOT_CANVAS`, so no dark mode, script or API call there. Before any API
+  call `canvas.js` also checks the page has Canvas's `#application` / `.ic-app` (fake pages now have it too).
+- Canvas address: saved only after `permissions.request()` resolves true; on no, the old address and its access stay.
+- Due dates and times use the Canvas profile's time zone: `"TIMEZONE"` from the page's ENV script, else
+  `/api/v1/users/self/profile` `time_zone` (cached a day per site in `storage.local`), else the browser's zone. "+ Add"
+  to-do dates are read in the same zone.
+- Planner looks back 21 days (was 7) for past-due work (`PAST_DAYS`).
+- Reminder card styles: a constructed stylesheet via `adoptedStyleSheets` (strict page CSP can block `<style>`), with
+  a `<style>` fallback. Not seen in Firefox yet (no Selenium here); Chrome test passes.
+- Reminder script: hidden tabs do nothing until first shown; the minute timer stops while hidden.
+- Course list + colours: fetched at most once an hour per site while a saved list exists (`coursesAt:<origin>`).
+- Labels: "Turn on dark mode", "Shrink course cards". gecko `strict_min_version` 140.0.
+- Verified: `node --check` all JS, `web-ext lint` 0 errors / 1 warning (Android 140 < 142 for
+  `data_collection_permissions`; no `gecko_android` key added since that would mark it Android-compatible),
+  `tools/test_chrome.py` 44/44. `tools/test_canvas.py` (Firefox) not run: Selenium isn't installed.
+

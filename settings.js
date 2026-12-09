@@ -47,9 +47,15 @@ function mscClamp(value, min, max, fallback) {
   return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
 }
 
+// Instructure's own sites that sit under *.instructure.com but aren't Canvas (marketing, status page, forums, help).
+// The manifest's exclude_matches lists the same hosts, so no Canvas script, dark mode or API call runs there.
+var MSC_NOT_CANVAS = ['instructure.com', 'www.instructure.com', 'status.instructure.com', 'community.instructure.com',
+  'support.instructure.com', 'learn.instructure.com', 'info.instructure.com'];
+
 // Canvas hosts that always work, without asking Firefox for more access.
 function mscIsBuiltInHost(hostname) {
-  return hostname.endsWith('.instructure.com') || hostname === 'canvas.sydney.edu.au';
+  return (hostname.endsWith('.instructure.com') && !MSC_NOT_CANVAS.includes(hostname))
+    || hostname === 'canvas.sydney.edu.au';
 }
 
 // Is this hostname Canvas (built in, or the extra address the user saved)?

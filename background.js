@@ -92,7 +92,22 @@ browser.runtime.onInstalled.addListener(async (details) => {
   syncExtraHost().catch(logError);
 });
 browser.runtime.onStartup.addListener(() => syncExtraHost().catch(logError));
-browser.permissions.onAdded.addListener(() => syncExtraHost().catch(logError));
+// The popup saves a new address only after access is given. If the browser closed the popup while asking, the
+// address is still waiting in storage.local (pendingHost): save it here once access to it has been given.
+async function savePendingHost() {
+  const { pendingHost } = await browser.storage.local.get('pendingHost');
+  if (!pendingHost) return;
+  const clean = mscCleanHost(pendingHost);
+  if (clean && !mscIsBuiltInHost(clean) && await browser.permissions.contains({ origins: [`https://${clean}/*`] })) {
+    await browser.storage.local.remove('pendingHost');
+    const { host } = await browser.storage.sync.get({ host: '' });
+    if (host !== clean) await browser.storage.sync.set({ host: clean });
+  }
+}
+browser.permissions.onAdded.addListener(() => {
+  savePendingHost().catch(logError);
+  syncExtraHost().catch(logError);
+});
 browser.permissions.onRemoved.addListener(() => syncExtraHost().catch(logError));
 browser.storage.onChanged.addListener((changes, area) => {
   if (area === 'sync' && 'host' in changes) {

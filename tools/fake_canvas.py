@@ -54,9 +54,10 @@ DASHBOARD = '''<!doctype html><html><head><meta charset="utf-8"><title>Dashboard
 #dashboard{flex:1} #DashboardCard_Container{display:flex;gap:16px;flex-wrap:wrap}
 .ic-DashboardCard{width:262px;border:1px solid #ddd;border-radius:6px;overflow:hidden;background:#fff}
 #right-side{width:300px}</style></head><body>
+<div id="application" class="ic-app" style="display:contents">
 <div id="dashboard"><h1>Dashboard</h1><div id="DashboardCard_Container"></div></div>
 <aside id="right-side"><div class="Sidebar__TodoListContainer" id="canvas-own-todo"><h2>To Do</h2>Canvas own list</div>
-<div class="events_list recent_feedback" id="feedback"><h2>Recent Feedback</h2>Nice work</div></aside>
+<div class="events_list recent_feedback" id="feedback"><h2>Recent Feedback</h2>Nice work</div></aside></div>
 <script>setTimeout(function () {
   document.getElementById("DashboardCard_Container").innerHTML = CARDS;
 }, 600);</script></body></html>'''
@@ -152,11 +153,11 @@ class Handler(BaseHTTPRequestHandler):
                             [(101, 'COMP1001', '#e4202e'), (202, 'MATH2002', '#2b7abc')])
             return self.send(DASHBOARD.replace('CARDS', json.dumps(cards)), 'text/html')
         if u.path == '/other':
-            return self.send('<!doctype html><title>Other</title><p>Another Canvas page '
-                             '<div class="recent_feedback">feedback here</div>', 'text/html')
+            return self.send('<!doctype html><title>Other</title><div id="application"><p>Another Canvas page '
+                             '<div class="recent_feedback">feedback here</div></div>', 'text/html')
         if u.path in ('/courses/101', '/courses/202'):
             # A course home page for the file downloader (Chrome shows an error page for a bare 404).
-            return self.send('<!doctype html><title>Course</title><h1>Course home</h1>', 'text/html')
+            return self.send('<!doctype html><title>Course</title><div id="application"><h1>Course home</h1></div>', 'text/html')
         if u.path == '/darktest':
             return self.send(DARK_PAGE, 'text/html')
         if u.path == '/frame':

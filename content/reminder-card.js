@@ -53,6 +53,24 @@ var mscReminderUI = globalThis.mscReminderUI || (() => {
     return svg;
   }
 
+  // A constructed stylesheet, not a <style> element: a strict page CSP (style-src without 'unsafe-inline') can block
+  // a <style> element even inside our shadow root, but not a sheet built through the CSSOM. Made once, reused.
+  // Falls back to <style> where adoptedStyleSheets isn't available or refuses the sheet.
+  let sheet = null;
+  function addStyles(shadow) {
+    try {
+      if (!sheet) {
+        sheet = new CSSStyleSheet();
+        sheet.replaceSync(STYLE);
+      }
+      shadow.adoptedStyleSheets = [sheet];
+      if (shadow.adoptedStyleSheets.length === 1) return;
+    } catch { /* older browser, or the sheet belongs to another document */ }
+    const style = document.createElement('style');
+    style.textContent = STYLE;
+    shadow.append(style);
+  }
+
   function ensureHost() {
     if (host && host.isConnected) return;
     host = document.createElement('msc-reminders');
@@ -61,14 +79,13 @@ var mscReminderUI = globalThis.mscReminderUI || (() => {
       margin: '0', padding: '0', border: '0', background: 'none', width: 'auto', height: 'auto' };
     for (const [k, v] of Object.entries(pin)) host.style.setProperty(k, v, 'important');
     const shadow = host.attachShadow({ mode: 'closed' });
-    const style = document.createElement('style');
-    style.textContent = STYLE;
     stack = document.createElement('div');
     stack.className = 'stack';
     stack.setAttribute('role', 'region');
     stack.setAttribute('aria-label', 'Canvas reminders');
     stack.setAttribute('aria-live', 'polite');
-    shadow.append(style, stack);
+    addStyles(shadow);
+    shadow.append(stack);
     shownUrls = new Set();
     // On <html>, not <body>, so it's not part of the page's body text.
     document.documentElement.append(host);

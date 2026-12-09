@@ -9,8 +9,8 @@ const TABS = [
       {
         title: 'Look',
         switches: [
-          ['dark', 'Dark mode', 'Course colours stay as they are'],
-          ['compactCards', 'Compact cards', 'Shorter course card tops'],
+          ['dark', 'Turn on dark mode', 'Course colours stay as they are'],
+          ['compactCards', 'Shrink course cards', 'Shorter course card tops'],
         ],
       },
       { title: 'Notes', switches: [['notes', 'Show notes', 'A notes box above your courses']] },
@@ -153,20 +153,16 @@ function hostBlock() {
   const status = h('p', { class: 'host-status', id: 'host-status', role: 'status' });
   const setStatus = (text, bad = false) => { status.textContent = text; status.classList.toggle('bad', bad); };
 
-  // Give back access to an old address. Only Firefox can: in Chrome the reminder card's https://*/* match already
-  // covers every site, so Chrome refuses to remove it ("You cannot remove required permissions").
-  const dropAccess = (old) => {
-    if (MSC_BROWSER === 'Firefox') browser.permissions.remove({ origins: [`https://${old}/*`] }).catch(() => {});
-  };
+  // Giving back access to an old address is done by the background when `host` changes (Firefox only: in Chrome the
+  // reminder card's https://*/* match already covers every site, so Chrome refuses to remove it).
+  const denied = (prev) => setStatus(`${MSC_BROWSER} access wasn't allowed, so it wasn't saved.` +
+    (prev && !mscIsBuiltInHost(prev) ? ` Still using ${prev}.` : '') + ' Click Save to ask again.', true);
   const saveHost = () => {
     const prev = current.host;
     const host = mscCleanHost(input.value);
     if (host === null) return setStatus('Type just the address, like canvas.school.edu', true);
     if (host === '') {
       save({ host: '' });
-      if (prev && !mscIsBuiltInHost(prev)) {
-        dropAccess(prev);
-      }
       return setStatus('Removed. Only instructure.com and canvas.sydney.edu.au are used now.');
     }
     if (mscIsBuiltInHost(host)) {
@@ -174,23 +170,20 @@ function hostBlock() {
       return setStatus('That address already works. Nothing to add.');
     }
     input.value = host;
-    // Ask the browser first, straight from the click (it only allows the question during a click).
-    // Save at the same time: if the browser closes the popup for its question, the background still picks it up.
+    // Ask the browser first, straight from the click (it only allows the question during a click), and only save
+    // the new address once access is given, so saying no keeps the old address and its access.
     const asked = browser.permissions.request({ origins: [`https://${host}/*`] });
-    save({ host });
+    // If the browser closes the popup for its question, the background saves it when access is given.
+    browser.storage.local.set({ pendingHost: host }).catch(() => {});
     asked.then((ok) => {
-      if (ok) {
-        if (prev && prev !== host && !mscIsBuiltInHost(prev)) {
-          dropAccess(prev);
-        }
-        setStatus('Saved. Reload your Canvas tab.');
-      } else {
-        save({ host: '' });
-        setStatus(`${MSC_BROWSER} access wasn't allowed, so it can't run there. Click Save to ask again.`, true);
-      }
+      browser.storage.local.remove('pendingHost').catch(() => {});
+      if (!ok) { input.value = prev; return denied(prev); }
+      save({ host });
+      setStatus('Saved. Reload your Canvas tab.');
     }, () => {
-      save({ host: '' });
-      setStatus(`${MSC_BROWSER} access wasn't allowed, so it can't run there. Click Save to ask again.`, true);
+      browser.storage.local.remove('pendingHost').catch(() => {});
+      input.value = prev;
+      denied(prev);
     });
   };
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter') saveHost(); });

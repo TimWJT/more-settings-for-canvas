@@ -42,6 +42,15 @@
         "https://*.instructure.com/*",
         "https://canvas.sydney.edu.au/*"
       ],
+      "exclude_matches": [
+        "https://instructure.com/*",
+        "https://www.instructure.com/*",
+        "https://status.instructure.com/*",
+        "https://community.instructure.com/*",
+        "https://support.instructure.com/*",
+        "https://learn.instructure.com/*",
+        "https://info.instructure.com/*"
+      ],
       "css": [
         "canvas.css"
       ],
@@ -74,7 +83,7 @@
   "browser_specific_settings": {
     "gecko": {
       "id": "more-settings-for-canvas@timwjt",
-      "strict_min_version": "128.0",
+      "strict_min_version": "140.0",
       "data_collection_permissions": {
         "required": [
           "none"

@@ -3,8 +3,8 @@
     python tools/build.py
 
 Writes (X.Y.Z = the version in manifest.json):
-  releases/X.Y.Z/firefox.zip   the add-on as it is in the repo (the same files `web-ext build` packs), for AMO
-  releases/X.Y.Z/chrome.zip    the Chrome Web Store package
+  releases/firefox/X.Y.Z.zip   the add-on as it is in the repo (the same files `web-ext build` packs), for AMO
+  releases/chrome/X.Y.Z.zip    the Chrome Web Store package
   dist/chrome/                 the same Chrome files unpacked, for chrome://extensions > Load unpacked (and the tests)
 Each version keeps its own folder, so older builds stay next to each other.
 
@@ -104,11 +104,13 @@ def write_zip(path, entries):
 
 def main():
     manifest = json.loads((ROOT / 'manifest.json').read_text(encoding='utf-8'))
-    out = ROOT / 'releases' / manifest['version']
-    out.mkdir(parents=True, exist_ok=True)
+    v = manifest['version']
+    out = ROOT / 'releases'
+    (out / 'firefox').mkdir(parents=True, exist_ok=True)
+    (out / 'chrome').mkdir(parents=True, exist_ok=True)
 
     ff = [(f.as_posix(), (ROOT / f).read_bytes()) for f in source_files()]
-    write_zip(out / 'firefox.zip', ff)
+    write_zip(out / 'firefox' / f'{v}.zip', ff)
 
     cm, extra = chrome_manifest(manifest)
     cr = [(n, d) for n, d in ff if n != 'manifest.json']
@@ -116,7 +118,7 @@ def main():
     cr += [(rel, (ROOT / rel).read_bytes()) for rel in PNG_ICONS.values()]
     cr += list(extra.items())
     cr.sort()
-    write_zip(out / 'chrome.zip', cr)
+    write_zip(out / 'chrome' / f'{v}.zip', cr)
 
     unpacked = DIST / 'chrome'
     shutil.rmtree(unpacked, ignore_errors=True)
@@ -125,7 +127,7 @@ def main():
         (unpacked / name).write_bytes(data)
 
     v = manifest['version']
-    print(f"version {v}: releases/{v}/firefox.zip ({len(ff)} files), releases/{v}/chrome.zip ({len(cr)} files), dist/chrome/")
+    print(f"version {v}: releases/firefox/{v}.zip ({len(ff)} files), releases/chrome/{v}.zip ({len(cr)} files), dist/chrome/")
 
 
 if __name__ == '__main__':

@@ -2,7 +2,10 @@
 // This file recolours what the stylesheet can't know about: InstUI parts with hashed class names and course content
 // with inline white backgrounds or dark text. Only near-white/light-grey backgrounds and dark grey text are changed;
 // saturated colours (course colours, brand buttons, labels), pictures and anything with a background image are left
-// exactly as they are. Every change is an inline style marked with data-mscv-rc, so turning dark mode off undoes it.
+// exactly as they are. A change is a word in the element's data-mscv-rc attribute (bg, tx, bt...) that canvas.css
+// turns into a colour, so the page's own inline styles are never touched and turning dark mode off is just removing
+// the attribute. Only where the page's own inline colour is !important (which no stylesheet beats) is the colour
+// written inline instead, and given back on off.
 // Speed (see Browser Extensions/DESIGN.md): one first pass in idle-time slices of ~5 ms, then a MutationObserver that
 // only queues added nodes (merged into shared parents when there are too many) and runs ~200 ms later. Background
 // changes are written at the end of each slice, not between reads. Our own style changes don't trigger it (it only watches
@@ -38,7 +41,7 @@ var mscDark = globalThis.mscDark || (() => {
   let pendingBg = [];      // elements found this slice that get a dark background
   let pendingBorders = []; // [element, property] border colours to darken, written with the backgrounds
   const afterHover = new Set(); // hovered when the pass reached them: checked again once the pointer leaves
-  const saved = new WeakMap();   // element -> original inline values we replaced
+  const saved = new WeakMap();   // element -> original inline values we replaced (only the rare inline !important case)
   const frames = new WeakSet();  // iframes we listen to for (re)loads
   let pal = null;
   const stats = { ms: 0, slices: 0, seen: 0, changed: 0, wall: 0, firstDone: 0 };
@@ -84,6 +87,12 @@ var mscDark = globalThis.mscDark || (() => {
   }
 
   // ---------- Recolouring one element ----------
+  // Each property gets one word in data-mscv-rc; canvas.css has the colour for each word.
+  const WORD = { 'background-color': 'bg', 'border-top-color': 'bt', 'border-right-color': 'br',
+    'border-bottom-color': 'bb', 'border-left-color': 'bl' };
+  const COLOUR_WORD = { text: 'tx', link: 'ln', muted: 'mu', white: 'wh', page: 'pg' };
+  const COLOUR_WORDS = /(^| )(tx|ln|mu|wh|pg)(?= |$)/g;
+  const hasWord = (el, w) => ` ${el.getAttribute(MARK) || ''} `.includes(` ${w} `);
   function remember(el, prop) {
     let s = saved.get(el);
     if (!s) saved.set(el, (s = {}));
@@ -93,12 +102,20 @@ var mscDark = globalThis.mscDark || (() => {
     const value = el.style.getPropertyValue(prop);
     s[prop] = value.startsWith('var(--msc-') ? ['', ''] : [value, el.style.getPropertyPriority(prop)];
   }
-  function setInline(el, prop, value) {
-    remember(el, prop);
-    el.style.setProperty(prop, value, 'important');
-    const mark = el.getAttribute(MARK) || '';
-    const letter = prop === 'color' ? 'c' : prop === 'background-color' ? 'b' : 'r';
-    if (!mark.includes(letter)) el.setAttribute(MARK, mark + letter);
+  // prop + the word for it (colours: tx, ln, mu, wh, pg). value is only used for the inline !important case.
+  function recolour(el, prop, word, value) {
+    let mark = el.getAttribute(MARK) || '';
+    if (prop === 'color') mark = mark.replace(COLOUR_WORDS, '');
+    else if (` ${mark} `.includes(` ${word} `)) return;
+    const words = mark.split(' ').filter(Boolean);
+    words.push(word);
+    // The page's own inline !important colour beats any stylesheet, so only then is ours written inline (marked "in").
+    if (el.hasAttribute('style') && el.style.getPropertyPriority(prop) === 'important') {
+      remember(el, prop);
+      el.style.setProperty(prop, value, 'important');
+      if (!words.includes('in')) words.push('in');
+    }
+    el.setAttribute(MARK, words.join(' '));
     stats.changed++;
   }
 
@@ -156,12 +173,13 @@ var mscDark = globalThis.mscDark || (() => {
       // Unreadable text gets the main text colour; faint-but-readable grey keeps its "secondary" look, just lighter.
       const link = el.localName === 'a';
       const want = link ? 'link' : ratio < 3 ? 'text' : 'muted';
-      setInline(el, 'color', contrast(pal[want], bg) >= 4.5 ? `var(--msc-${want})` : 'var(--msc-text)');
+      const use = contrast(pal[want], bg) >= 4.5 ? want : 'text';
+      recolour(el, 'color', COLOUR_WORD[use], `var(--msc-${use})`);
     } else if (ratio < 3 && coloured(bg)) {
       // Text on a course colour or brand colour that our link/text colour made hard to read: white or near-black,
       // whichever reads better on that colour.
       const white = contrast([255, 255, 255], bg) >= contrast(pal.page, bg);
-      setInline(el, 'color', white ? 'var(--msc-white, #fff)' : 'var(--msc-page)');
+      recolour(el, 'color', white ? 'wh' : 'pg', white ? 'var(--msc-white, #fff)' : 'var(--msc-page)');
     }
   }
 
@@ -245,8 +263,8 @@ a:not(.btn, .Button, [role="button"]) { color: var(--msc-link) !important; }`;
       check(el);
       if ((++n & 3) === 0 && performance.now() > end) break;
     }
-    for (const el of pendingBg) setInline(el, 'background-color', 'var(--msc-surface)');
-    for (const [el, prop] of pendingBorders) setInline(el, prop, 'var(--msc-border)');
+    for (const el of pendingBg) recolour(el, 'background-color', 'bg', 'var(--msc-surface)');
+    for (const [el, prop] of pendingBorders) recolour(el, prop, WORD[prop], 'var(--msc-border)');
     pendingBg = [];
     pendingBorders = [];
     const took = performance.now() - start;
@@ -319,19 +337,22 @@ a:not(.btn, .Button, [role="button"]) { color: var(--msc-link) !important; }`;
     afterHover.clear();
     bgCache = new Map();
     for (const el of document.querySelectorAll(`[${MARK}]`)) {
-      // No saved entry: a copy the page made of a recoloured element. Our values on it are simply removed.
-      const s = saved.get(el) || {};
-      for (const prop of PROPS) {
-        // Only if the page hasn't replaced our value since.
-        if (el.style.getPropertyValue(prop).startsWith('var(--msc-')) {
-          const [value, priority] = s[prop] || ['', ''];
-          if (value) el.style.setProperty(prop, value, priority);
-          else el.style.removeProperty(prop);
+      // Colours we wrote inline (the page's were !important) are given back. No saved entry: a copy the page made of
+      // such an element; our values on it are simply removed.
+      if (hasWord(el, 'in')) {
+        const s = saved.get(el) || {};
+        for (const prop of PROPS) {
+          // Only if the page hasn't replaced our value since.
+          if (el.style.getPropertyValue(prop).startsWith('var(--msc-')) {
+            const [value, priority] = s[prop] || ['', ''];
+            if (value) el.style.setProperty(prop, value, priority);
+            else el.style.removeProperty(prop);
+          }
         }
+        if (el.getAttribute('style') === '') el.removeAttribute('style');
+        saved.delete(el);
       }
-      if (el.getAttribute('style') === '') el.removeAttribute('style');
       el.removeAttribute(MARK);
-      saved.delete(el);
     }
     for (const el of document.querySelectorAll(`[${HOVER}]`)) el.removeAttribute(HOVER);
     unstyleFrames();
@@ -348,7 +369,7 @@ a:not(.btn, .Button, [role="button"]) { color: var(--msc-link) !important; }`;
     if (!el.matches(isFocus ? ':focus, :focus-within' : ':hover')) return;
     seen.add(el);
     if (el.namespaceURI !== HTML_NS || SKIP.has(el.tagName)) return;
-    if (el.hasAttribute(HOVER) || (el.getAttribute(MARK) || '').includes('b')) return;   // our inline background already wins over :hover
+    if (el.hasAttribute(HOVER) || hasWord(el, 'bg')) return;   // our !important background already wins over :hover
     const cs = getComputedStyle(el);
     if (cs.backgroundImage !== 'none') return;
     const c = parse(cs.backgroundColor);

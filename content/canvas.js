@@ -1031,8 +1031,10 @@
   async function saveReminders() {
     if (planner.state !== 'ok' || !on() || !s.remind) return;
     browser.storage.local.set({ remindersAt: Date.now(), remindersBackoff: 0 }).catch(() => {});
-    const latest = await browser.storage.sync.get('reminders')
-      .then((r) => (r.reminders?.v === 2 ? r.reminders : null), () => null);
+    // Away from the dashboard the crossed-off state isn't loaded with the page (it's only needed here), so read it now.
+    const fresh = await browser.storage.sync.get(IS_DASHBOARD ? 'reminders' : ['reminders', 'itemState']).catch(() => ({}));
+    const latest = fresh.reminders?.v === 2 ? fresh.reminders : null;
+    if (!IS_DASHBOARD && 'itemState' in fresh) takeData({ itemState: fresh.itemState });
     if (!on() || !s.remind) return;
     const old = new Map();
     for (const r of [...(data.reminders?.items || []), ...(latest?.items || [])]) {
@@ -1119,7 +1121,8 @@
     if ('remind' in changes || 'on' in changes) saveReminders();
   });
 
-  const NON_DASHBOARD_KEYS = ['on', 'dark', 'compactCards', 'hideFeedback', 'remind', 'itemState', 'reminders'];
+  // Other Canvas pages only need the switches; itemState and reminders (up to ~15 KB) are read when reminders are saved.
+  const NON_DASHBOARD_KEYS = ['on', 'dark', 'compactCards', 'hideFeedback', 'remind'];
   browser.storage.sync.get(IS_DASHBOARD ? null : NON_DASHBOARD_KEYS).then((all) => {
     takeData(all);
     if (IS_DASHBOARD) data.myTodos = readMyTodos(all);

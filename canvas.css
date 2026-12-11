@@ -34,6 +34,18 @@
     color: var(--msc-text);
     border-color: var(--msc-border);
   }
+  /* What content/dark.js recoloured: one word per colour in data-mscv-rc. !important, like an inline style would be,
+     and :not(#mscv-a#mscv-b) (always true: no element has two ids) only lifts them above the page's own !important. */
+  html[data-mscv-dark] [data-mscv-rc~="bg"]:not(#mscv-a#mscv-b) { background-color: var(--msc-surface) !important; }
+  html[data-mscv-dark] [data-mscv-rc~="tx"]:not(#mscv-a#mscv-b) { color: var(--msc-text) !important; }
+  html[data-mscv-dark] [data-mscv-rc~="ln"]:not(#mscv-a#mscv-b) { color: var(--msc-link) !important; }
+  html[data-mscv-dark] [data-mscv-rc~="mu"]:not(#mscv-a#mscv-b) { color: var(--msc-muted) !important; }
+  html[data-mscv-dark] [data-mscv-rc~="wh"]:not(#mscv-a#mscv-b) { color: #fff !important; }
+  html[data-mscv-dark] [data-mscv-rc~="pg"]:not(#mscv-a#mscv-b) { color: var(--msc-page) !important; }
+  html[data-mscv-dark] [data-mscv-rc~="bt"]:not(#mscv-a#mscv-b) { border-top-color: var(--msc-border) !important; }
+  html[data-mscv-dark] [data-mscv-rc~="br"]:not(#mscv-a#mscv-b) { border-right-color: var(--msc-border) !important; }
+  html[data-mscv-dark] [data-mscv-rc~="bb"]:not(#mscv-a#mscv-b) { border-bottom-color: var(--msc-border) !important; }
+  html[data-mscv-dark] [data-mscv-rc~="bl"]:not(#mscv-a#mscv-b) { border-left-color: var(--msc-border) !important; }
   /* Parts content/dark.js saw turn light on hover or focus (it tags them as they are reached). */
   html[data-mscv-dark] [data-mscv-hover~="b"]:is(:hover, :focus-within, :active) { background-color: var(--msc-raised) !important; }
   html[data-mscv-dark] [data-mscv-hover~="c"]:is(:hover, :focus-within, :active) { color: var(--msc-text) !important; }

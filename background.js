@@ -65,13 +65,13 @@ function syncScripts() {
   return syncing;
 }
 
-// Registers `script` under its id, or removes it when `script` is null. Skips the work when it's already the same.
+// Registers `script` under its id, or removes it when `script` is null. Skips the work when it's already the same
+// (same sites, files and timing, so a registration kept from an older version with other files is replaced).
+const scriptShape = (s) => JSON.stringify([s.matches, s.excludeMatches || [], s.js || [], s.css || [], s.runAt]);
 async function setScript(id, script) {
   const [existing] = await browser.scripting.getRegisteredContentScripts({ ids: [id] });
   if (existing) {
-    const same = script && JSON.stringify(existing.matches) === JSON.stringify(script.matches)
-      && JSON.stringify(existing.excludeMatches || []) === JSON.stringify(script.excludeMatches || []);
-    if (same) return;
+    if (script && scriptShape(existing) === scriptShape(script)) return;
     await browser.scripting.unregisterContentScripts({ ids: [id] });
   }
   if (script) await browser.scripting.registerContentScripts([{ id, allFrames: false, ...script }]);

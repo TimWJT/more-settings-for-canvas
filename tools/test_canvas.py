@@ -56,6 +56,21 @@ def ext_js(script):
     return r
 
 
+def grant(origin):
+    """Give the add-on a host permission without the browser's prompt."""
+    chrome("""const {ExtensionPermissions} = ChromeUtils.importESModule('resource://gre/modules/ExtensionPermissions.sys.mjs');
+              const {ExtensionParent} = ChromeUtils.importESModule('resource://gre/modules/ExtensionParent.sys.mjs');
+              const ext = ExtensionParent.GlobalManager.getExtension(arguments[0]);
+              ExtensionPermissions.add(arguments[0], {permissions: [], origins: [arguments[1]]}, ext);""", ID, origin)
+    time.sleep(1)
+
+
+def sync_scripts():
+    """Ask the background to (un)register the extra-address and reminder scripts, like the popup does."""
+    ext_js("return await browser.runtime.sendMessage({type: 'sync'})")
+    time.sleep(0.5)
+
+
 def sync_get(keys="null"):
     return json.loads(ext_js(f"return JSON.stringify(await browser.storage.sync.get({keys}))"))
 
@@ -132,13 +147,9 @@ try:
     has = ext_js("return await browser.permissions.contains({origins:['https://127.0.0.1/*']})")
     print("permission for 127.0.0.1 already granted:", has)
     if not has:
-        chrome("""const {ExtensionPermissions} = ChromeUtils.importESModule('resource://gre/modules/ExtensionPermissions.sys.mjs');
-                  const {ExtensionParent} = ChromeUtils.importESModule('resource://gre/modules/ExtensionParent.sys.mjs');
-                  const ext = ExtensionParent.GlobalManager.getExtension(arguments[0]);
-                  ExtensionPermissions.add(arguments[0], {permissions: [], origins: ['https://127.0.0.1/*']}, ext);""", ID)
-        time.sleep(1)
+        grant('https://127.0.0.1/*')
     sync_set({"host": "127.0.0.1"})
-    time.sleep(1.5)
+    sync_scripts()   # what the popup does after saving the address (the background has no storage listener)
     reg = ext_js("return JSON.stringify(await browser.scripting.getRegisteredContentScripts())")
     check("extra host scripts registered", "https://127.0.0.1/*" in reg, reg[:160])
 
@@ -394,6 +405,10 @@ try:
     check("big page: 600-node burst all recoloured", burst == [600, 0], str(burst))
     d.execute_script("localStorage.removeItem('mscv-dark-timing')")
     sync_set({"remind": True})
+    # Reminders on other sites need all-sites access (asked from the popup's switch), then the popup asks the
+    # background to register the reminder script.
+    grant('https://*/*')
+    sync_scripts()
 
     # ---------- reminders on another site ----------
     now = int(time.time() * 1000)

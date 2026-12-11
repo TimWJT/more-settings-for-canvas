@@ -87,7 +87,11 @@ var mscDark = globalThis.mscDark || (() => {
   function remember(el, prop) {
     let s = saved.get(el);
     if (!s) saved.set(el, (s = {}));
-    if (!(prop in s)) s[prop] = [el.style.getPropertyValue(prop), el.style.getPropertyPriority(prop)];
+    if (prop in s) return;
+    // A copy of an element we already recoloured (the page cloned it, e.g. a jQuery template) carries our value;
+    // that isn't the page's own, so there is nothing to give back.
+    const value = el.style.getPropertyValue(prop);
+    s[prop] = value.startsWith('var(--msc-') ? ['', ''] : [value, el.style.getPropertyPriority(prop)];
   }
   function setInline(el, prop, value) {
     remember(el, prop);
@@ -315,12 +319,12 @@ a:not(.btn, .Button, [role="button"]) { color: var(--msc-link) !important; }`;
     afterHover.clear();
     bgCache = new Map();
     for (const el of document.querySelectorAll(`[${MARK}]`)) {
+      // No saved entry: a copy the page made of a recoloured element. Our values on it are simply removed.
       const s = saved.get(el) || {};
       for (const prop of PROPS) {
-        if (!(prop in s)) continue;
         // Only if the page hasn't replaced our value since.
         if (el.style.getPropertyValue(prop).startsWith('var(--msc-')) {
-          const [value, priority] = s[prop];
+          const [value, priority] = s[prop] || ['', ''];
           if (value) el.style.setProperty(prop, value, priority);
           else el.style.removeProperty(prop);
         }

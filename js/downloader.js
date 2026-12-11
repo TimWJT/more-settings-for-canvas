@@ -17,9 +17,13 @@ if (inSidebar) {
   api.tabs.onActivated.addListener((info) => {
     if (winId == null || info.windowId === winId) refresh();
   });
-  api.tabs.onUpdated.addListener((id, info, tab) => {
+  const onTabUpdated = (id, info, tab) => {
     if (tab.active && (winId == null || tab.windowId === winId) && (info.status === "complete" || info.url)) refresh();
-  });
+  };
+  // Firefox can leave out the updates this page ignores (title, favicon, sound...), so the open sidebar isn't woken
+  // for every title change in every tab. Chrome has no such filter.
+  if (BROWSER === "Firefox") api.tabs.onUpdated.addListener(onTabUpdated, { properties: ["status", "url"] });
+  else api.tabs.onUpdated.addListener(onTabUpdated);
 }
 api.storage.onChanged.addListener((changes, area) => {
   if (area === "sync" && ("on" in changes || "host" in changes)) refresh();

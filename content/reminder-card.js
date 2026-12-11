@@ -83,7 +83,6 @@ var mscReminderUI = globalThis.mscReminderUI || (() => {
     stack.className = 'stack';
     stack.setAttribute('role', 'region');
     stack.setAttribute('aria-label', 'Canvas reminders');
-    stack.setAttribute('aria-live', 'polite');
     addStyles(shadow);
     shadow.append(stack);
     shownUrls = new Set();
@@ -135,6 +134,9 @@ var mscReminderUI = globalThis.mscReminderUI || (() => {
       card.append(icon(), text, x);
       stack.append(card);
     }
+    // Live region only after the first cards are in: screen readers then don't read the same reminders out on every
+    // page load, but do announce a card that changes or appears while the page is open.
+    if (!stack.hasAttribute('aria-live')) setTimeout(() => stack?.setAttribute('aria-live', 'polite'), 0);
     shownUrls = nextUrls;
   }
 

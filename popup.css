@@ -172,6 +172,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .power.icon-only svg { width: 20px; height: 20px; }
 
 /* Off: a note under the title, the rest greyed out and not clickable */
+#power-error { color: var(--error); margin-bottom: 12px; }
 .off-bar {
   display: flex; align-items: center; gap: 12px;
   margin: 0 0 12px; padding: 12px 14px 12px 16px;

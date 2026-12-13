@@ -343,11 +343,25 @@ function showPower() {
   $('reload').hidden = !changed;
   $('off-bar').hidden = on && !changed;
 }
-$('power').addEventListener('click', () => {
-  current.on = current.on === false;
+$('power').addEventListener('click', async () => {
+  const power = $('power');
+  const error = $('power-error');
+  const on = current.on === false;
+  power.disabled = true;
+  error.hidden = true;
+  // Leave the last confirmed state visible until storage accepts the change.
+  try {
+    await save({ on });
+  } catch {
+    error.hidden = false;
+    error.textContent = 'Couldn’t save the power setting. Try again.';
+    return;
+  } finally {
+    power.disabled = false;
+  }
+  current.on = on;
   showPower();
-  // Power off also stops the reminder card on other sites.
-  save({ on: current.on }).then(() => syncScripts(), () => {});
+  syncScripts();
 });
 $('reload').addEventListener('click', () => {
   if (canvasTab) browser.tabs.reload(canvasTab.id);
@@ -385,4 +399,5 @@ Promise.all([
   } catch { /* not a normal page */ }
   render();
   showPower();
+  $('power').disabled = false;
 });

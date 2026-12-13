@@ -78,8 +78,7 @@ function mscCleanHost(typed) {
   return host;
 }
 
-// Download ticks per site and course. New entries are added only when a transfer completes. Old done_<course>
-// keys are merged in once by the downloader so earlier ticks aren't lost.
+// Only confirmed completions count. Legacy done_<course> entries lack both site and completion evidence.
 function mscHistoryKey(origin, courseId) {
   return 'completed:' + origin + ':' + courseId;
 }

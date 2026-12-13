@@ -102,17 +102,10 @@ async function init(tab, courseId, seq) {
   if (res.result.error) throw new Error(res.result.error);
 
   const key = mscHistoryKey(res.result.origin, res.result.id);
-  // Carry over ticks saved by older versions (done_<course>, no site in the key) the first time this course is opened.
-  const legacy = "done_" + res.result.id;
-  const stored = await api.storage.local.get([key, legacy]);
-  let savedDone = (stored[key] || []).map(String);
-  if (Array.isArray(stored[legacy])) {
-    savedDone = [...new Set([...savedDone, ...stored[legacy].map(String)])];
-    await api.storage.local.set({ [key]: savedDone }).then(() => api.storage.local.remove(legacy)).catch(() => {});
-  }
+  const stored = await api.storage.local.get(key);
   if (seq !== scanSeq) return;
   course = { ...res.result, history: key, incognito: !!tab?.incognito };
-  done = new Set(savedDone);
+  done = new Set((stored[key] || []).map(String));
   render();
 }
 

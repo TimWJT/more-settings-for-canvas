@@ -62,6 +62,60 @@ test('only completed downloads survive restart, keyed by origin and course', asy
   assert.deepEqual([...local.data[key(a)]], ['66', '55']);
 });
 
+test('opening the downloader never upgrades a legacy start into a completed transfer', async () => {
+  const { context, local } = background();
+  const a = 'https://a.instructure.com', b = 'https://b.instructure.com';
+  local.data.done_101 = [501];
+  local.data[context.mscHistoryKey(a, 101)] = ['502'];
+  const before = structuredClone(local.data);
+  const code = source('js/downloader.js');
+  const init = code.slice(code.indexOf('async function init('), code.indexOf('async function scanCourse('));
+  const read = vm.runInContext(`(async origin => {
+    const scanSeq = 1, resetUI = () => {}, setStatus = () => {}, render = () => {}, scanCourse = () => {};
+    const api = { storage: browser.storage, scripting: { executeScript: async () => [{result: {origin, id: 101}}] } };
+    let course, done;
+    ${init}
+    await init({id:1}, 101, scanSeq);
+    return done;
+  })`, context);
+  assert.deepEqual([...await read(b)], []);
+  assert.deepEqual([...await read(a)], ['502']);
+  assert.deepEqual(local.data, before);
+});
+
+test('failed power writes keep the confirmed state, report an error and allow retry', async () => {
+  const popup = source('popup.js');
+  const code = popup.slice(popup.indexOf('function showPower()'), popup.indexOf("$('reload').addEventListener"));
+  for (const on of [true, false]) {
+    const controls = {};
+    const $ = key => controls[key] ??= {
+      addEventListener(name, fn) { this[name] = fn; },
+      setAttribute(name, value) { this[name] = value; },
+    };
+    let fail = true, syncs = 0;
+    const current = { on };
+    vm.runInNewContext(code + '\nshowPower();', {
+      $, current, startedOn: on, canvasTab: null, document: {body: {classList: {toggle() {}}}},
+      async save(update) {
+        assert.equal(update.on, !on);
+        if (fail) throw Error('write failed');
+      },
+      syncScripts() { syncs++; },
+    });
+    await $('power').click();
+    assert.equal($('power')['aria-checked'], String(on));
+    assert.equal($('rest').inert, !on);
+    assert.equal($('power-error').hidden, false);
+    assert.equal($('power').disabled, false);
+    assert.equal(syncs, 0);
+    fail = false;
+    await $('power').click();
+    assert.equal($('power')['aria-checked'], String(!on));
+    assert.equal($('power-error').hidden, true);
+    assert.equal(syncs, 1);
+  }
+});
+
 test('ten stale tabs share one claim, other sites/accounts still refresh, failed sync stays stale', async () => {
   const { context, local, sync } = background();
   const site = 'https://a.instructure.com';

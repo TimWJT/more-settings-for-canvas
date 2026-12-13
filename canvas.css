@@ -242,6 +242,9 @@ html[data-mscv-todo] #right-side > :not(#mscv-todo):not(.recent_feedback):not(:h
 
 /* ---------- Notes box ---------- */
 .mscv-notes { margin: 0 0 16px; }
+.mscv-note-status { font-size: 13px; color: var(--mscv-text); }
+.mscv-note-retry { margin-left: 8px; color: var(--mscv-text); background: var(--mscv-bg); cursor: pointer; }
+.mscv-note-retry[hidden], .mscv-note-status:empty { display: none; }
 .mscv-notes-text {
   display: block;
   width: 100%;

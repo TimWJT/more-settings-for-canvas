@@ -58,7 +58,7 @@ const TABS = [
 
 const $ = (id) => document.getElementById(id);
 const save = (obj) => browser.storage.sync.set(obj);
-// Tells the background to update which scripts run where (after the address or the Reminders switch changes).
+// Tells the background to update which scripts run where (after the power, address or Reminders switch changes).
 const syncScripts = (extra = {}) => browser.runtime.sendMessage({ type: 'sync', ...extra }).catch(() => {});
 let current = { ...MSC_DEFAULTS };
 let canvasTab = null;     // the active tab, if it's a Canvas page
@@ -346,7 +346,8 @@ function showPower() {
 $('power').addEventListener('click', () => {
   current.on = current.on === false;
   showPower();
-  save({ on: current.on });
+  // Power off also stops the reminder card on other sites.
+  save({ on: current.on }).then(() => syncScripts(), () => {});
 });
 $('reload').addEventListener('click', () => {
   if (canvasTab) browser.tabs.reload(canvasTab.id);

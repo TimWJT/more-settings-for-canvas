@@ -78,7 +78,7 @@ async function setScript(id, script) {
 }
 
 async function syncScriptsNow() {
-  const { host, remind } = await browser.storage.sync.get({ host: '', remind: MSC_DEFAULTS.remind });
+  const { on, host, remind } = await browser.storage.sync.get({ on: true, host: '', remind: MSC_DEFAULTS.remind });
   const clean = mscCleanHost(host);
   let extra = null;
   if (clean && !mscIsBuiltInHost(clean)) {
@@ -94,7 +94,7 @@ async function syncScriptsNow() {
   });
   // The reminder card runs on other sites only while reminders are on and the user has allowed all websites
   // (asked from the Reminders switch). Off or not allowed: nothing is injected anywhere outside Canvas.
-  const allSites = remind !== false && await browser.permissions.contains({ origins: [ALL_SITES] });
+  const allSites = on !== false && remind !== false && await browser.permissions.contains({ origins: [ALL_SITES] });
   await setScript(REMIND_ID, allSites && {
     matches: [ALL_SITES],
     excludeMatches: extra ? [...BUILT_IN, extra] : BUILT_IN,
@@ -135,6 +135,64 @@ browser.permissions.onAdded.addListener(() => {
   savePendingHost().catch(logError).then(() => syncScripts()).catch(logError);
 });
 browser.permissions.onRemoved.addListener(() => syncScripts().catch(logError));
+// No storage listener on purpose: in Chrome it would wake the service worker on every notes save and cross-off.
+// The popup sends {type: 'sync'} after the power, address or Reminders switch changes; settings synced from
+// another device are picked up at the next browser start (onStartup above).
+
+// Keep the planner fetch in its signed-in Canvas tab. Serialize the much smaller reminder
+// updates and claims here, so simultaneous tabs can't both read a stale timestamp.
+let reminderQueue = Promise.resolve();
+function reminderRequest(msg, sender) {
+  const run = async () => {
+    const keys = { on: true, remind: MSC_DEFAULTS.remind, host: '' };
+    if (msg.action === 'save' || msg.action === 'dismiss') keys.reminders = null;
+    const { on, remind, host, reminders } = await browser.storage.sync.get(keys);
+    if (!on || !remind) return false;
+    const now = Date.now();
+    const old = reminders?.v === 2 && Array.isArray(reminders.items) ? reminders.items : [];
+    if (msg.action === 'dismiss') {
+      const items = old.map((r) => r.url === msg.url && r.scope === msg.scope && r.hidden >= 0
+        ? { ...r, hidden: r.hidden + 1 } : r);
+      await browser.storage.sync.set({ reminders: { v: 2, items } });
+      return true;
+    }
+    const site = new URL(sender.url);
+    if (!mscIsCanvasHost(site.hostname, host) || !/^[a-f0-9]{16}$/.test(msg.scope)) return false;
+    const key = 'planner:' + site.origin + ':' + msg.scope;
+    const state = (await browser.storage.local.get(key))[key] || {};
+    if (msg.action === 'claim') {
+      if (state.until > now || state.at > now - 3600e3) return false;
+      await browser.storage.local.set({ [key]: { until: now + 90e3, claim: msg.claim } });
+      return true;
+    }
+    // An expired request can't undo a newer refresh.
+    if (msg.claim && msg.claim !== state.claim) return false;
+    if (msg.action === 'fail') {
+      await browser.storage.local.set({ [key]: { until: now + (msg.denied ? 30 * 60e3 : 30e3) } });
+      return true;
+    }
+    if (msg.action !== 'save') return false;
+    const other = [];
+    const previous = new Map();
+    for (const r of old) {
+      if (!r?.url || r.due <= now) continue;
+      // Existing unscoped records belong to their URL's site. Adopt them on its next refresh.
+      if (r.scope === msg.scope || (!r.scope && r.url.startsWith(site.origin + '/'))) previous.set(r.url, r);
+      else other.push(r);
+    }
+    const fresh = msg.items.filter((r) => r.url.startsWith(site.origin + '/')).map((r) => ({
+      ...r, scope: msg.scope, hidden: r.hidden === -1 ? -1 : Math.max(0, previous.get(r.url)?.hidden || 0),
+    }));
+    const items = [...other, ...fresh].sort((a, b) => a.due - b.due);
+    while (items.length && mscItemSize('reminders', { v: 2, items }) > MSC_ITEM_LIMIT) items.pop();
+    const next = { v: 2, items };
+    if (JSON.stringify(next) !== JSON.stringify(reminders)) await browser.storage.sync.set({ reminders: next });
+    await browser.storage.local.set({ [key]: { at: Date.now() } });
+    return true;
+  };
+  reminderQueue = reminderQueue.then(run, run);
+  return reminderQueue;
+}
 
 // ---------- 3. Downloads for the course file downloader ----------
 
@@ -146,16 +204,43 @@ function safeFilename(name) {
   return name.split('/').every((part) => part.trim() !== '' && part !== '.' && part !== '..');
 }
 
+// A successful download() call only queues a transfer. Track it until the browser
+// reports its final state, including transfers that outlive this event page.
+const PENDING = 'pendingDownload:';
 let savingDone = Promise.resolve();
-function recordDone(courseId, ids) {
+function settleDownload(id, state) {
   const run = async () => {
-    const key = 'done_' + courseId;
-    const before = (await browser.storage.local.get(key))[key] || [];
-    await browser.storage.local.set({ [key]: [...new Set([...before, ...ids])] });
+    const key = PENDING + id;
+    const record = (await browser.storage.local.get(key))[key];
+    if (!record) return;
+    if (!state) {
+      const [item] = await browser.downloads.search({ id });
+      state = item?.state || 'missing';
+    }
+    if (state === 'in_progress') return;
+    if (state === 'complete') {
+      const history = record.history;
+      const before = (await browser.storage.local.get(history))[history] || [];
+      if (!before.includes(record.file)) await browser.storage.local.set({ [history]: [...before, record.file] });
+    }
+    // Interrupted or erased transfers stay eligible for retry.
+    await browser.storage.local.remove(key);
   };
   savingDone = savingDone.then(run, run);
   return savingDone;
 }
+browser.downloads.onChanged.addListener(({ id, state }) => {
+  if (state?.current && state.current !== 'in_progress') settleDownload(id, state.current).catch(logError);
+});
+browser.downloads.onErased.addListener((id) => settleDownload(id, 'missing').catch(logError));
+async function reconcileDownloads() {
+  const keys = Object.keys(await browser.storage.local.get(null));
+  for (const key of keys) if (key.startsWith(PENDING)) {
+    await settleDownload(Number(key.slice(PENDING.length))).catch(logError);
+  }
+}
+browser.runtime.onStartup.addListener(() => reconcileDownloads().catch(logError));
+browser.runtime.onInstalled.addListener(() => reconcileDownloads().catch(logError));
 
 async function handleDownload(msg) {
   const failed = [];
@@ -168,48 +253,36 @@ async function handleDownload(msg) {
 
   const list = msg.files.slice(0, 3000);
   let i = 0;
-  let pendingDone = [];
-  const flushDone = () => {
-    if (!pendingDone.length) return Promise.resolve();
-    const batch = pendingDone;
-    pendingDone = [];
-    return recordDone(courseId, batch);
-  };
-  try {
-    await Promise.all(Array.from({ length: Math.min(4, list.length) }, async () => {
-      while (i < list.length) {
-        const f = list[i++];
-        const filename = typeof f?.filename === 'string' ? f.filename : '(no name)';
-        let url = null;
-        try { url = new URL(f.url); } catch { /* bad url */ }
-        const ok = url && url.protocol === 'https:' && mscIsCanvasHost(url.hostname, extra) && safeFilename(f.filename);
-        if (!ok) { failed.push(filename); continue; }
-        try {
-          const opts = { url: url.href, filename, conflictAction: 'uniquify', saveAs: false };
-          if (MSC_BROWSER === 'Firefox' && msg.incognito) opts.incognito = true;
-          await browser.downloads.download(opts);
-          queued++;
-          if (f.id != null && /^\d+$/.test(String(f.id))) {
-            done.push(f.id);
-            pendingDone.push(f.id);
-            if (pendingDone.length >= 10) await flushDone().catch(logError);
-          }
-        } catch {
-          failed.push(filename);
-        }
-      }
-    }));
-  } finally {
-    // Remember which files were downloaded, so the list can tick them next time.
-    await flushDone().catch(logError);
-  }
+  await Promise.all(Array.from({ length: Math.min(4, list.length) }, async () => {
+    while (i < list.length) {
+      const f = list[i++];
+      const filename = typeof f?.filename === 'string' ? f.filename : '(no name)';
+      let url = null;
+      try { url = new URL(f.url); } catch { /* bad url */ }
+      const ok = url && url.protocol === 'https:' && mscIsCanvasHost(url.hostname, extra) && safeFilename(f.filename);
+      if (!ok) { failed.push(filename); continue; }
+      const opts = { url: url.href, filename, conflictAction: 'uniquify', saveAs: false };
+      if (MSC_BROWSER === 'Firefox' && msg.incognito) opts.incognito = true;
+      let id;
+      try { id = await browser.downloads.download(opts); }
+      catch { failed.push(filename); continue; }
+      queued++;
+      if (f.id == null || !/^\d+$/.test(String(f.id))) continue;
+      const history = mscHistoryKey(url.origin, courseId);
+      // A tiny file can finish before the key has been written. Query once to close that race.
+      try {
+        await browser.storage.local.set({ [PENDING + id]: { history, file: String(f.id) } });
+        await settleDownload(id);
+      } catch (e) { logError(e); }
+    }
+  }));
   return { queued, failed, done };
 }
 
 browser.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (sender.id !== browser.runtime.id) return undefined;
-  // The popup changed the address or the Reminders switch. (A message, not a storage listener: in Chrome a storage
-  // listener would wake the service worker on every notes keystroke and cross-off.)
+  // The popup changed the power, address or Reminders switch. (A message, not a storage listener: in Chrome a
+  // storage listener would wake the service worker on every notes keystroke and cross-off.)
   if (msg?.type === 'sync') {
     if (MSC_BROWSER === 'Firefox') {
       // Give back access to the old address (Chrome can't remove part of an all-sites grant).
@@ -219,6 +292,10 @@ browser.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
     }
     syncScripts().then(() => sendResponse(true), (e) => { logError(e); sendResponse(false); });
+    return true;
+  }
+  if (msg?.type === 'reminder') {
+    reminderRequest(msg, sender).then(sendResponse, (e) => { logError(e); sendResponse(false); });
     return true;
   }
   if (!msg || msg.type !== 'download') return undefined;

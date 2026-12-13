@@ -173,6 +173,10 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == '/api/v1/courses':
             return self.api([{'id': 101, 'course_code': 'COMP1001', 'enrollment_term_id': 5},
                              {'id': 202, 'course_code': 'MATH2002', 'enrollment_term_id': 5}])
+        if u.path in ('/files/501/download', '/files/502/download'):
+            return self.send('Synthetic Canvas file')
+        if u.path == '/api/v1/users/self/profile':
+            return self.api({'id': 123})
         if u.path == '/api/v1/users/self/colors':
             return self.api({'custom_colors': {'course_101': '#e4202e', 'course_202': '#2b7abc'}})
         if u.path == '/api/v1/courses/101/assignments/11':

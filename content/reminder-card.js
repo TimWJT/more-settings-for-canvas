@@ -168,11 +168,8 @@ var mscReminderUI = globalThis.mscReminderUI || (() => {
   }
 
   // Dismiss button: count up "hidden" on the saved record (0 -> 1 shows again 2 hours before, 1 -> 2 never again).
-  async function dismiss(url) {
-    const { reminders } = await browser.storage.sync.get('reminders');
-    if (!reminders || reminders.v !== 2 || !Array.isArray(reminders.items)) return;
-    const items = reminders.items.map((r) => (r.url === url && r.hidden >= 0 ? { ...r, hidden: r.hidden + 1 } : r));
-    await browser.storage.sync.set({ reminders: { v: 2, items } });
+  function dismiss(url, scope) {
+    return browser.runtime.sendMessage({ type: 'reminder', action: 'dismiss', url, scope });
   }
 
   return { show, clear, dueText, pick, dismiss };

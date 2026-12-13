@@ -24,11 +24,13 @@ Every feature is a switch in the toolbar popup ("Canvas Settings"). The round po
   times use the time zone set in your Canvas profile.
 - **To-do list**: replaces the dashboard's right sidebar. To do / Done views, announcements, a menu on each item
   (remove, cross off, add a label), your own to-dos with "+ Add", and a details preview when you hover.
-- **Dashboard notes**: a notes box above your courses that saves as you type.
+- **Dashboard notes**: a notes box above your courses that saves as you type. If a note exceeds
+  the sync limit, the full draft stays on this device until you shorten it. Check the message below the box.
 - **Shrink course cards** (shorter card tops) and **hide recent feedback**.
 - **Reminders**: when something is due soon, a small card shows in the corner of other websites.
 - **Download course files**: a sidebar lists a course's files by module and downloads the ones you tick to
-  `Downloads/Canvas/<course>/`.
+  `Downloads/Canvas/<course>/`. A tick means the browser confirmed completion for that file and Canvas site.
+  Older versions tracked only download starts, so those old ticks are ignored.
 
 It works on `*.instructure.com` and `canvas.sydney.edu.au`. For another school's address (like
 `canvas.school.edu`), type it under **More > Canvas address** and allow Firefox access when asked.
@@ -42,8 +44,10 @@ It works on `*.instructure.com` and `canvas.sydney.edu.au`. For another school's
 
 - Collects no data and sends nothing anywhere. There are no servers, analytics or remote code.
 - The only network requests go to your own Canvas site, with your normal Canvas login, to read your planner,
-  courses, course colours, your profile's time zone (only if the page doesn't already say it) and (for the preview
-  and the downloader) item details and files.
+  courses, course colours, profile information if the page omits your time zone or Canvas account ID, and
+  item details and files for previews and downloads.
+- A local draft protects unsynced notes. Completed file IDs and pending transfer IDs are stored locally.
+  Reminder records include a short hash of your Canvas origin and account ID to separate different accounts.
 - Settings, notes, labels, your own to-dos and upcoming due dates are kept in the browser's `storage.sync`. If you use
   Firefox Sync they're synced (encrypted) to your other Firefox computers; in Chrome, if Chrome sync is on, they're
   synced through your Google account. Otherwise they stay on this computer.
@@ -72,6 +76,9 @@ Open an issue at https://github.com/TimWJT/more-settings-for-canvas/issues and s
 - `icons/`: PNG icons for the Chrome build only (Chrome can't use `icon.svg` as an extension icon).
 
 Build the upload zip: `npx web-ext build --overwrite-dest` (`web-ext-config.mjs` leaves out docs and tools).
+
+The command `node --test tools/test_regressions.mjs` checks transfer history, reminder coordination, note
+retries and dark mode scheduling with simulated browser APIs.
 
 ### Firefox and Chrome from one codebase
 

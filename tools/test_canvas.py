@@ -2,7 +2,7 @@
 
 Run:  python test_canvas.py OUT_DIR CERT.pem KEY.pem
 It starts tools/fake_canvas.py (https://127.0.0.1:8443), saves 127.0.0.1 as the extra Canvas address,
-and checks the popup, migration, reminders on example.com, dark mode and the dashboard features against fake data.
+and checks the popup, migration, reminders on localhost, dark mode and the dashboard features against fake data.
 Screenshots go to OUT_DIR.
 """
 import json, os, subprocess, sys, time
@@ -24,6 +24,9 @@ server = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_canvas.py"),
 o = Options()
 o.add_argument("-headless")
 o.accept_insecure_certs = True
+o.set_preference('browser.download.folderList', 2)
+o.set_preference('browser.download.dir', os.path.abspath(OUT))
+o.set_preference('browser.download.useDownloadDir', True)
 o.set_preference("extensions.webextensions.uuids", json.dumps({ID: UUID}))
 d = webdriver.Firefox(options=o, service=Service(service_args=["--allow-system-access"]))
 d.set_window_size(1300, 950)
@@ -149,7 +152,7 @@ try:
     if not has:
         grant('https://127.0.0.1/*')
     sync_set({"host": "127.0.0.1"})
-    sync_scripts()   # what the popup does after saving the address (the background has no storage listener)
+    sync_scripts()   # the popup also asks for immediate reconciliation
     reg = ext_js("return JSON.stringify(await browser.scripting.getRegisteredContentScripts())")
     check("extra host scripts registered", "https://127.0.0.1/*" in reg, reg[:160])
 
@@ -285,6 +288,22 @@ try:
     check("notes save after typing stops", sync_get('"notesText"').get("notesText") == "Exam in week 9")
     d.save_screenshot(os.path.join(OUT, "v2-dashboard-after.png"))
 
+    note_edit = """const t=document.querySelector('.mscv-notes textarea');
+      t.value=arguments[0]; t.dispatchEvent(new Event('input')); t.dispatchEvent(new Event('blur'));"""
+    oversized = "\u6f22" * 3000
+    d.execute_script(note_edit, oversized)
+    time.sleep(0.3)
+    check("oversize note warns and preserves synced text", "Too long" in d.find_element(By.CSS_SELECTOR, ".mscv-note-status").text
+          and sync_get('"notesText"').get("notesText") == "Exam in week 9")
+    d.refresh()
+    time.sleep(1.5)
+    check("full local note survives reload", d.find_element(By.CSS_SELECTOR, ".mscv-notes textarea").get_property("value") == oversized)
+    mixed = "\u6f22\U0001f603" * 900
+    d.execute_script(note_edit, mixed)
+    time.sleep(0.5)
+    check("mixed note syncs exactly and clears draft", sync_get('"notesText"').get("notesText") == mixed
+          and ext_js("return !('notesDraft' in await browser.storage.local.get('notesDraft'))"))
+
     # Dark mode off live, then power off removes everything
     sync_set({"dark": False})
     time.sleep(0.5)
@@ -364,7 +383,7 @@ try:
           all(dk[k][p] == light[k][p] for k, p in same), json.dumps({f"{k}.{p}": [light[k][p], dk[k][p]] for k, p in same}))
     check("dark: image untouched", dk["t-img"]["filter"] == "none" and dk["t-img"]["mark"] is None and dk["t-img"]["style"] is None,
           json.dumps(dk["t-img"]))
-    lumof = lambda t: d.execute_script("const m = arguments[0].match(/[\d.]+/g).map(Number); const L = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }; return 0.2126 * L(m[0]) + 0.7152 * L(m[1]) + 0.0722 * L(m[2]);", t)
+    lumof = lambda t: d.execute_script(r"const m = arguments[0].match(/[\d.]+/g).map(Number); const L = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }; return 0.2126 * L(m[0]) + 0.7152 * L(m[1]) + 0.0722 * L(m[2]);", t)
     check("dark: light grey dividers and button outlines turn dark", lumof(dk["t-ux-row"]["bb"]) < 0.1 and lumof(dk["t-ux-btn"]["bb"]) < 0.1,
           f'{dk["t-ux-row"]["bb"]} {dk["t-ux-btn"]["bb"]}')
     from selenium.webdriver.common.action_chains import ActionChains
@@ -416,12 +435,12 @@ try:
         {"due": now + 2 * 86400000, "title": "SECRET essay title", "url": FAKE + "/courses/101/assignments/11", "hidden": 0},
         {"due": now + 3 * 86400000, "title": "Dismissed once", "url": FAKE + "/courses/101/assignments/99", "hidden": 1},
         {"due": now + 4 * 86400000, "title": "Submitted thing", "url": FAKE + "/courses/101/assignments/98", "hidden": -1}]}})
-    d.get("https://example.com/")
+    d.get("https://localhost:8443/other")
     time.sleep(3.5)
     page_view = d.execute_script("""const h = document.querySelector('msc-reminders');
       return { host: !!h, shadow: h ? h.shadowRoot : 'nohost', body: document.body.innerText, html: document.documentElement.innerText,
                outer: h ? h.outerHTML : '' }""")
-    check("reminder host on example.com", page_view["host"] is True)
+    check("reminder host on localhost", page_view["host"] is True)
     check("page can't open the shadow root", page_view["shadow"] is None)
     check("page text doesn't contain the title", "SECRET" not in page_view["body"] and "SECRET" not in page_view["html"] and "SECRET" not in page_view["outer"])
     d.save_screenshot(os.path.join(OUT, "v2-reminder-example-com.png"))
@@ -440,6 +459,17 @@ try:
     sync_set({"reminders": {"v": 2, "items": [{"due": now + 86400000, "title": "X", "url": FAKE + "/a", "hidden": 0}]}})
     time.sleep(0.5)
     check("new reminder appears on storage change", d.execute_script("return !!document.querySelector('msc-reminders')"))
+    def registered():
+        return ext_js("return (await browser.scripting.getRegisteredContentScripts()).some(x => x.id === 'reminders')")
+    # Like the popup's power button: save, then ask the background to sync (it has no storage listener on purpose).
+    sync_set({"on": False})
+    ext_js("await browser.runtime.sendMessage({type:'sync'}); return 1;")
+    time.sleep(0.7)
+    check("power off unregisters scripts and clears cards", not registered() and d.execute_script("return !document.querySelector('msc-reminders')"))
+    sync_set({"on": True})
+    ext_js("await browser.runtime.sendMessage({type:'sync'}); return 1;")
+    time.sleep(0.7)
+    check("power on restores registration and cards", registered() and d.execute_script("return !!document.querySelector('msc-reminders')"))
     sync_set({"remind": False})
     time.sleep(0.5)
     check("reminders off removes card", d.execute_script("return !document.querySelector('msc-reminders')"))
@@ -480,6 +510,21 @@ try:
     b = json.loads(d.execute_async_script(SCAN, "202"))
     check("downloader scan: file list refused -> one lookup per file", flat(b.get("res", {})) == want_files
           and b["counts"]["single"] == 3, json.dumps(b)[:500])
+    # Confirm the real download event reaches the background and only then records a tick.
+    reply = d.execute_async_script("""const done = arguments[arguments.length-1];
+      browser.runtime.sendMessage({type:'download', courseId:'101', files:[
+        {id:501, url:'https://127.0.0.1:8443/files/501/download', filename:'Canvas/test/first.pdf'},
+        {id:502, url:'https://127.0.0.1:8443/files/502/download', filename:'Canvas/test/second.docx'}]})
+        .then(done, e => done({error:String(e)}));""")
+    history = 'completed:' + FAKE + ':101'
+    for _ in range(40):
+        completed = d.execute_async_script("""const done = arguments[arguments.length-1], key=arguments[0];
+          browser.storage.local.get(key).then(s => done(s[key] || []))""", history)
+        if len(completed) == 2:
+            break
+        time.sleep(0.2)
+    check("downloader confirms both real local transfers", reply.get('queued') == 2
+          and sorted(completed) == ['501', '502'], str((reply, completed)))
     d.switch_to.window(web_handle)
 
     errs = chrome("return window.__errs")

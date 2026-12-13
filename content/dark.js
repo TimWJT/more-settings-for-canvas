@@ -44,7 +44,7 @@ var mscDark = globalThis.mscDark || (() => {
   const saved = new WeakMap();   // element -> original inline values we replaced (only the rare inline !important case)
   const frames = new WeakSet();  // iframes we listen to for (re)loads
   let pal = null;
-  const stats = { ms: 0, slices: 0, seen: 0, changed: 0, wall: 0, firstDone: 0 };
+  const stats = { ms: 0, maxSliceMs: 0, slices: 0, seen: 0, changed: 0, wall: 0, firstDone: 0 };
   let startedAt = 0;
   let timing = false;
   try { timing = localStorage.getItem('mscv-dark-timing') === '1'; } catch { /* storage blocked */ }
@@ -248,7 +248,11 @@ a:not(.btn, .Button, [role="button"]) { color: var(--msc-link) !important; }`;
     const start = performance.now();
     const end = start + SLICE_MS;
     let n = 0;
-    while (true) {
+    // Finish any deferred writes first. Reserve the last millisecond for this batch's writes.
+    const writing = pendingBg.length || pendingBorders.length;
+    while (!writing) {
+      // A detached root or a leaf can finish without a single walker result.
+      if (n++ && (n & 3) === 0 && performance.now() >= end - 1) break;
       if (!walker) {
         const next = roots.shift();
         if (!next) break;
@@ -261,16 +265,21 @@ a:not(.btn, .Button, [role="button"]) { color: var(--msc-link) !important; }`;
       const el = walker.nextNode();
       if (!el) { walker = null; continue; }
       check(el);
-      if ((++n & 3) === 0 && performance.now() > end) break;
     }
-    for (const el of pendingBg) recolour(el, 'background-color', 'bg', 'var(--msc-surface)');
-    for (const [el, prop] of pendingBorders) recolour(el, prop, WORD[prop], 'var(--msc-border)');
-    pendingBg = [];
-    pendingBorders = [];
+    let writes = 0;
+    while (pendingBg.length || pendingBorders.length) {
+      if (writes++ && (writes & 7) === 0 && performance.now() >= end) break;
+      if (pendingBg.length) recolour(pendingBg.pop(), 'background-color', 'bg', 'var(--msc-surface)');
+      else {
+        const [el, prop] = pendingBorders.pop();
+        recolour(el, prop, WORD[prop], 'var(--msc-border)');
+      }
+    }
     const took = performance.now() - start;
+    stats.maxSliceMs = Math.max(stats.maxSliceMs, took);
     stats.ms += took;
     stats.slices++;
-    if (walker || roots.length) { schedule(); return; }
+    if (walker || roots.length || pendingBg.length || pendingBorders.length) { schedule(); return; }
     bgCache = new Map();   // colours can change between runs
     if (!stats.firstDone) {
       stats.firstDone = 1;

@@ -41,9 +41,10 @@
       title: r.title,
       when: mscReminderUI.dueText(r.due, now),
       url: r.url,
-      onDismiss: () => mscReminderUI.dismiss(r.url).catch(() => {}),
+      scope: r.scope,
+      onDismiss: () => mscReminderUI.dismiss(r.url, r.scope).catch(() => {}),
     }));
-    const key = JSON.stringify(cards.map((c) => [c.url, c.when]));
+    const key = JSON.stringify(cards.map((c) => [c.url, c.when, c.title, c.scope]));
     if (key === lastKey) return;
     lastKey = key;
     mscReminderUI.show(cards);

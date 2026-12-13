@@ -8,6 +8,8 @@ access" prompt can't be clicked in headless Chrome, so the test loads a copy of 
 https://127.0.0.1/* in host_permissions (the same state as a user who clicked Allow). Everything else is the real build.
 Screenshots go to dist/test-*.png.
 """
+import base64
+import hashlib
 import json
 import pathlib
 import shutil
@@ -47,7 +49,12 @@ PAGE_EFFECT = {
 
 
 def main():
+    global fixture_key
     cert, key = sys.argv[1], sys.argv[2]
+    # Playwright's page-only HTTPS setting doesn't cover chrome.downloads. Trust only
+    # the fake Canvas test certificate's public key in this temporary profile.
+    der = subprocess.check_output(['openssl', 'pkey', '-in', key, '-pubout', '-outform', 'DER'])
+    fixture_key = base64.b64encode(hashlib.sha256(der).digest()).decode('ascii')
     headed = '--headed' in sys.argv
     server = subprocess.Popen([sys.executable, str(ROOT / 'tools' / 'fake_canvas.py'), cert, key])
     tmp = tempfile.mkdtemp()
@@ -72,7 +79,8 @@ def launch(p, prof, headed):
     return p.chromium.launch_persistent_context(
         str(prof), channel='chrome', headless=not headed, viewport={'width': 1300, 'height': 900},
         ignore_https_errors=True, accept_downloads=True,
-        ignore_default_args=['--disable-extensions'], args=['--enable-unsafe-extension-debugging'])
+        ignore_default_args=['--disable-extensions'], args=['--enable-unsafe-extension-debugging',
+            '--ignore-certificate-errors-spki-list=' + fixture_key])
 
 
 def run_fresh(p, prof, headed):
@@ -88,9 +96,9 @@ def run_fresh(p, prof, headed):
       remind: (await chrome.storage.sync.get('remind')).remind })""")
     check('Fresh install: no all-sites access, no reminder script, reminders off', st == {'all': False, 'scripts': [], 'remind': False}, st)
     other = ctx.new_page()
-    other.goto('https://example.com/', wait_until='domcontentloaded')
+    other.goto('https://localhost:8443/other', wait_until='domcontentloaded')
     other.wait_for_timeout(2600)
-    check('Fresh install: nothing injected on example.com', other.evaluate("!document.querySelector('msc-reminders')"))
+    check('Fresh install: nothing injected on localhost', other.evaluate("!document.querySelector('msc-reminders')"))
     pop = ctx.new_page()
     pop.goto(f'chrome-extension://{eid}/popup.html')
     pop.wait_for_selector('.tab')
@@ -290,13 +298,13 @@ def run(p, ext, prof, headed):
     sync_set({'remind': True, 'reminders': {'v': 2, 'items': [
         {'due': now + 2 * 86400000, 'title': 'SECRET essay title', 'url': FAKE + '/courses/101/assignments/11', 'hidden': 0}]}})
     other = ctx.new_page()
-    other.goto('https://example.com/', wait_until='domcontentloaded')
+    other.goto('https://localhost:8443/other', wait_until='domcontentloaded')
     other.wait_for_selector('msc-reminders', state='attached', timeout=8000)
     other.wait_for_timeout(800)
     pv = other.evaluate("""() => { const h = document.querySelector('msc-reminders');
       return { shadow: h.shadowRoot, text: document.documentElement.innerText + h.outerHTML, w: h.getBoundingClientRect().width,
                r: (({x, y, width, height}) => ({x, y, width, height}))(h.getBoundingClientRect()) }; }""")
-    check('Reminder card on example.com, closed shadow root, title hidden from the page',
+    check('Reminder card on localhost, closed shadow root, title hidden from the page',
           pv['shadow'] is None and 'SECRET' not in pv['text'] and pv['w'] > 0, pv)
     other.screenshot(path=str(ROOT / 'dist' / 'test-reminder.png'))
     r = pv['r']
@@ -339,9 +347,13 @@ def run(p, ext, prof, headed):
             break
         time.sleep(0.5)
     status = dl.inner_text('#status')
-    done = sw.evaluate("chrome.storage.local.get('done_101')").get('done_101')
-    check('Download button starts downloads through the background', status.startswith('Started 2 downloads to Downloads/Canvas/')
-          and sorted(done or []) == [501, 502], (status, done))
+    for _ in range(30):
+        done = sw.evaluate("chrome.storage.local.get('completed:https://127.0.0.1:8443:101')").get('completed:https://127.0.0.1:8443:101')
+        if len(done or []) == 2:
+            break
+        time.sleep(0.2)
+    check('Download ticks reflect completed transfers', status.startswith('Started 2 downloads to Downloads/Canvas/')
+          and sorted(done or []) == ['501', '502'], (status, done))
     dl.set_viewport_size({'width': 400, 'height': 700})
     dl.screenshot(path=str(ROOT / 'dist' / 'test-downloader.png'))
 

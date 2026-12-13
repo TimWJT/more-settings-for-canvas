@@ -28,7 +28,7 @@
 
   // ---------- Settings and saved data ----------
   let s = { ...MSC_DEFAULTS };
-  const data = { courses: {}, itemState: {}, myTodos: [], reminders: null };
+  const data = { courses: {}, itemState: {}, myTodos: [] };
   let loaded = false;
   const on = () => s.on !== false;
 
@@ -51,7 +51,6 @@
     for (const key of Object.keys(MSC_DEFAULTS)) if (key in all) s[key] = readSetting(key, all[key]);
     if ('courses' in all) data.courses = all.courses && typeof all.courses === 'object' ? all.courses : {};
     if ('itemState' in all) data.itemState = all.itemState && typeof all.itemState === 'object' ? all.itemState : {};
-    if ('reminders' in all) data.reminders = all.reminders?.v === 2 ? all.reminders : null;
   }
 
   const save = (obj) => browser.storage.sync.set(obj).catch((e) => console.warn('More Settings for Canvas:', e));
@@ -174,6 +173,11 @@
     }
     return null;
   }
+  let profileRequest;
+  function profile() {
+    return profileRequest ??= getJson(new URL('/api/v1/users/self/profile', ORIGIN).href)
+      .then((r) => r.body, () => null);
+  }
   let zoneLoading = false;
   async function loadTimeZone() {
     if (zoneLoading || !isCanvasPage()) return;
@@ -184,8 +188,7 @@
       const cached = (await browser.storage.local.get(key).catch(() => ({})))[key];
       if (cached && typeof cached.z === 'string' && Date.now() - cached.at < DAY) name = cached.z;
       else {
-        name = await getJson(new URL('/api/v1/users/self/profile', ORIGIN).href)
-          .then((r) => r.body?.time_zone, () => null);
+        name = (await profile())?.time_zone;
         // A failure is remembered too ('' = use the browser's zone), so it isn't asked again on every visit.
         if (typeof name !== 'string') name = '';
         browser.storage.local.set({ [key]: { z: name, at: Date.now() } }).catch(() => {});
@@ -218,7 +221,26 @@
     };
   }
 
-  function loadPlanner() {
+  // Use Canvas's inline user ID when available. Keep raw IDs out of reminder data.
+  let scopePromise;
+  async function accountScope() {
+    let account;
+    for (const sc of document.querySelectorAll('script:not([src])')) {
+      account = sc.textContent.match(/"current_user_id"\s*:\s*"?(\d+)/)?.[1];
+      if (account) break;
+    }
+    if (!account) account = (await profile())?.id;
+    if (!account) return null;
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(ORIGIN + ':' + account));
+    return Array.from(new Uint8Array(digest, 0, 8), (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+  async function reminder(action, extra = {}) {
+    const scope = await (scopePromise ??= accountScope());
+    if (!scope || !on() || !s.remind) return false;
+    return browser.runtime.sendMessage({ type: 'reminder', action, scope, ...extra }).catch(() => false);
+  }
+
+  function loadPlanner(claim = null) {
     if (planner.state !== 'idle' || !isCanvasPage()) return;
     planner.state = 'loading';
     const start = new Date(Date.now() - PAST_DAYS * DAY).toISOString();
@@ -232,13 +254,11 @@
       })
       .catch((e) => {
         planner.state = 'fail';
-        if (e?.status === 401 || e?.status === 403) {
-          browser.storage.local.set({ remindersBackoff: Date.now() + 30 * 60e3 }).catch(() => {});
-        }
+        if (on() && s.remind) reminder('fail', { claim, denied: e?.status === 401 || e?.status === 403 });
       })
       .then(() => {
         if (IS_DASHBOARD) { refreshCards(); refreshTodo(); }
-        saveReminders();
+        saveReminders(claim);
       });
   }
 
@@ -498,7 +518,26 @@
   }
 
   // ---------- Notes box ----------
-  let notes = null;   // { wrap, area, timer }
+  let notes = null;
+  let draft = null;
+  let writeNote = Promise.resolve();
+  const tooLarge = (text) => mscItemSize('notesText', text) > MSC_ITEM_LIMIT;
+
+  function noteStatus(text, retry = false) {
+    if (!notes) return;
+    notes.status.textContent = text;
+    notes.retry.hidden = !retry;
+  }
+
+  function describeDraft() {
+    if (!draft) return noteStatus('');
+    const size = mscItemSize('notesText', draft.text);
+    if (size > MSC_ITEM_LIMIT) {
+      noteStatus('Too long to sync (' + size + ' of ' + MSC_ITEM_LIMIT + ' bytes). Shorten it or copy the full local draft.');
+    } else if (size > MSC_ITEM_LIMIT * 0.9) {
+      noteStatus('Almost at the sync limit (' + size + ' of ' + MSC_ITEM_LIMIT + ' bytes).');
+    } else noteStatus('');
+  }
 
   function mountNotes() {
     if (!(on() && s.notes)) {
@@ -515,15 +554,30 @@
     area.rows = 1;
     area.maxLength = 3000;
     area.spellcheck = true;
-    area.value = s.notesText;
-    notes = { wrap, area, timer: 0 };
+    area.value = draft?.text ?? s.notesText;
+    const status = el('span', 'mscv-note-status');
+    status.setAttribute('role', 'status');
+    const retry = button('mscv-note-retry', 'Retry save', () => {
+      if (draft) draft.recovered = false;
+      flushNotes();
+    });
+    notes = { wrap, area, timer: 0, status, retry };
+    if (draft && !tooLarge(draft.text)) noteStatus('Recovered a local draft. Save it to sync your changes.', true);
+    else describeDraft();
     area.addEventListener('input', () => {
       growNotes();
+      // Keep a recoverable local copy immediately, even if the tab closes before sync.
+      const next = { text: area.value, id: crypto.randomUUID() };
+      draft = next;
+      describeDraft();
+      browser.storage.local.set({ notesDraft: next }).catch(() => {
+        if (draft === next) noteStatus('Local save failed. Copy your text before leaving this page.', !tooLarge(next.text));
+      });
       clearTimeout(notes.timer);
       notes.timer = setTimeout(flushNotes, 1000);   // save 1 s after typing stops
     });
     area.addEventListener('blur', flushNotes);
-    wrap.append(area);
+    wrap.append(area, status, retry);
     container.parentNode.insertBefore(wrap, container);
     growNotes();
   }
@@ -538,12 +592,23 @@
     if (!notes) return;
     clearTimeout(notes.timer);
     notes.timer = 0;
-    let text = notes.area.value;
-    if (text === s.notesText) return;
-    // Trim (rarely needed) so the note always fits in one storage item.
-    while (mscItemSize('notesText', text) > MSC_ITEM_LIMIT) text = text.slice(0, -100);
-    s.notesText = text;
-    save({ notesText: text });
+    const next = draft;
+    // Recovering a draft in another dashboard must not overwrite a newer synced
+    // note on blur or navigation. Editing it or explicitly retrying confirms it.
+    if (!next || next.recovered || tooLarge(next.text)) return;
+    // Only an acknowledged write may clear a draft. A later edit wins while a save is in flight.
+    writeNote = writeNote.then(async () => {
+      if (draft !== next) return;
+      await browser.storage.sync.set({ notesText: next.text });
+      s.notesText = next.text;
+      const { notesDraft } = await browser.storage.local.get('notesDraft');
+      if (draft !== next) return;
+      if (notesDraft?.id === next.id) await browser.storage.local.remove('notesDraft');
+      if (draft === next) { draft = null; noteStatus(''); }
+    }).catch(() => {
+      if (draft === next) noteStatus('Could not sync this note. Keep your draft and try again.', true);
+    });
+    return writeNote;
   }
   window.addEventListener('pagehide', flushNotes);
 
@@ -1028,36 +1093,24 @@
     return (Math.max(L, bg) + 0.05) / (Math.min(L, bg) + 0.05) >= 4.5;
   }
 
-  async function saveReminders() {
+  async function saveReminders(claim = null) {
     if (planner.state !== 'ok' || !on() || !s.remind) return;
-    browser.storage.local.set({ remindersAt: Date.now(), remindersBackoff: 0 }).catch(() => {});
-    // Away from the dashboard the crossed-off state isn't loaded with the page (it's only needed here), so read it now.
-    const fresh = await browser.storage.sync.get(IS_DASHBOARD ? 'reminders' : ['reminders', 'itemState']).catch(() => ({}));
-    const latest = fresh.reminders?.v === 2 ? fresh.reminders : null;
-    if (!IS_DASHBOARD && 'itemState' in fresh) takeData({ itemState: fresh.itemState });
-    if (!on() || !s.remind) return;
-    const old = new Map();
-    for (const r of [...(data.reminders?.items || []), ...(latest?.items || [])]) {
-      const prev = old.get(r.url);
-      if (!prev || (typeof r.hidden === 'number' && r.hidden > prev.hidden)) old.set(r.url, r);
+    if (!IS_DASHBOARD) {
+      const fresh = await browser.storage.sync.get('itemState').catch(() => null);
+      if (!fresh) return;
+      takeData(fresh);
     }
-    if (latest) data.reminders = latest;
     const now = Date.now();
-    let items = planner.items
+    const items = planner.items
       .filter((it) => WORK.has(it.type) && !it.complete && it.url && it.date > now && it.date <= now + 10 * DAY)
       .sort((a, b) => a.date - b.date)
       .slice(0, 25)
       .map((it) => {
-        const prev = old.get(it.url);
         const st = itemState(it.key);
-        const hidden = it.submitted || st.x || st.r ? -1 : prev && prev.hidden >= 0 ? Math.max(0, prev.hidden) : 0;
+        const hidden = it.submitted || st.x || st.r ? -1 : 0;
         return { due: it.date, title: it.title.slice(0, 90), url: it.url, hidden };
       });
-    while (items.length && mscItemSize('reminders', { v: 2, items }) > MSC_ITEM_LIMIT) items = items.slice(0, -1);
-    const next = { v: 2, items };
-    if (JSON.stringify(next) === JSON.stringify(data.reminders)) return;
-    data.reminders = next;
-    save({ reminders: next });
+    await reminder('save', { items, claim });
   }
 
   // Away from the dashboard: refresh the reminders at most once an hour, a few seconds after the page loads.
@@ -1068,12 +1121,8 @@
     setTimeout(async () => {
       if (!on() || !s.remind) { reminderCheckStarted = false; return; }
       if (!isCanvasPage()) return;
-      const { remindersAt, remindersBackoff } = await browser.storage.local
-        .get({ remindersAt: 0, remindersBackoff: 0 })
-        .catch(() => ({ remindersAt: 0, remindersBackoff: 0 }));
-      const now = Date.now();
-      if (now < remindersBackoff) return;
-      if (now - remindersAt > 3600e3) loadPlanner();
+      const claim = crypto.randomUUID();
+      if (await reminder('claim', { claim }) && on() && s.remind) loadPlanner(claim);
     }, 4000);
   }
 
@@ -1109,7 +1158,7 @@
     if (!wasRemind && on() && s.remind && 'remind' in changes) showExampleReminder();
     if (('on' in changes || 'remind' in changes) && !(on() && s.remind)) mscReminderUI.clear();
     // Don't overwrite the notes box while you're typing in it.
-    if ('notesText' in changes && notes && document.activeElement !== notes.area) {
+    if ('notesText' in changes && notes && !draft && document.activeElement !== notes.area) {
       notes.area.value = s.notesText;
       growNotes();
     }
@@ -1121,9 +1170,13 @@
     if ('remind' in changes || 'on' in changes) saveReminders();
   });
 
-  // Other Canvas pages only need the switches; itemState and reminders (up to ~15 KB) are read when reminders are saved.
+  // Other Canvas pages only need the switches. Read itemState later if this tab wins the refresh claim.
   const NON_DASHBOARD_KEYS = ['on', 'dark', 'compactCards', 'hideFeedback', 'remind'];
-  browser.storage.sync.get(IS_DASHBOARD ? null : NON_DASHBOARD_KEYS).then((all) => {
+  Promise.all([
+    browser.storage.sync.get(IS_DASHBOARD ? null : NON_DASHBOARD_KEYS).catch(() => ({})),
+    IS_DASHBOARD ? browser.storage.local.get('notesDraft').catch(() => ({})) : {},
+  ]).then(([all, { notesDraft }]) => {
+    if (typeof notesDraft?.text === 'string') draft = { ...notesDraft, recovered: true };
     takeData(all);
     if (IS_DASHBOARD) data.myTodos = readMyTodos(all);
     takeData(pending);

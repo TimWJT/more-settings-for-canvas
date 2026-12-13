@@ -26,6 +26,10 @@ if (inSidebar) {
   else api.tabs.onUpdated.addListener(onTabUpdated);
 }
 api.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && course && course.history in changes) {
+    done = new Set(changes[course.history].newValue || []);
+    for (const { cb, f } of boxes()) showTick(cb.closest(".file").querySelector(".tick"), f);
+  }
   if (area === "sync" && ("on" in changes || "host" in changes)) refresh();
 });
 api.permissions?.onAdded?.addListener(refresh);
@@ -97,10 +101,17 @@ async function init(tab, courseId, seq) {
   if (!res?.result) throw new Error("the page closed or changed while reading it");
   if (res.result.error) throw new Error(res.result.error);
 
-  const key = "done_" + res.result.id;
-  const savedDone = (await api.storage.local.get(key))[key] || [];
+  const key = mscHistoryKey(res.result.origin, res.result.id);
+  // Carry over ticks saved by older versions (done_<course>, no site in the key) the first time this course is opened.
+  const legacy = "done_" + res.result.id;
+  const stored = await api.storage.local.get([key, legacy]);
+  let savedDone = (stored[key] || []).map(String);
+  if (Array.isArray(stored[legacy])) {
+    savedDone = [...new Set([...savedDone, ...stored[legacy].map(String)])];
+    await api.storage.local.set({ [key]: savedDone }).then(() => api.storage.local.remove(legacy)).catch(() => {});
+  }
   if (seq !== scanSeq) return;
-  course = { ...res.result, incognito: !!tab?.incognito };
+  course = { ...res.result, history: key, incognito: !!tab?.incognito };
   done = new Set(savedDone);
   render();
 }
@@ -224,7 +235,7 @@ async function scanCourse(courseId) {
     }
 
     return {
-      id: courseId,
+      origin, id: courseId,
       code,
       modules: mods.map((mod) => ({
         name: mod.name,
@@ -246,6 +257,14 @@ async function scanCourse(courseId) {
   } catch (e) {
     return { error: e.message };
   }
+}
+
+function showTick(tick, file) {
+  const completed = done.has(String(file.id));
+  tick.textContent = completed ? "✓" : "";
+  tick.title = completed ? "Downloaded before" : "";
+  if (completed) tick.setAttribute("aria-label", tick.title);
+  else tick.removeAttribute("aria-label");
 }
 
 function render() {
@@ -280,11 +299,7 @@ function render() {
       cb.dataset.m = mi;
       cb.dataset.f = fi;
       const tick = el("span", "tick");
-      if (done.has(f.id)) {
-        tick.textContent = "✓";
-        tick.title = "Downloaded before";
-        tick.setAttribute("aria-label", "Downloaded before");
-      }
+      showTick(tick, f);
       const name = el("span", "name");
       name.textContent = f.name;
       name.title = f.name;
@@ -304,11 +319,11 @@ function render() {
   list.onchange = update;
   $("all").onclick = () => select(() => true);
   $("none").onclick = () => select(() => false);
-  $("new").onclick = () => select((f) => !done.has(f.id));
+  $("new").onclick = () => select((f) => !done.has(String(f.id)));
   $("skipBig").onchange = update;
   $("skipVideo").onchange = update;
   $("go").onclick = download;
-  select((f) => !done.has(f.id));
+  select((f) => !done.has(String(f.id)));
 }
 
 function select(pick) {
@@ -378,18 +393,9 @@ async function download() {
     return;
   }
   if (course !== target) return;
-  res.done.forEach((id) => done.add(id)); // only the ones that actually started
   $("go").disabled = chosen().length === 0;
   setStatus(`Started ${res.queued} downloads to Downloads/Canvas/${target.code}/` +
     (res.failed.length ? ` · ${res.failed.length} failed` : ""));
-  boxes().forEach(({ cb, f }) => {
-    if (done.has(f.id)) {
-      const tick = cb.closest(".file").querySelector(".tick");
-      tick.textContent = "✓";
-      tick.title = "Downloaded before";
-      tick.setAttribute("aria-label", "Downloaded before");
-    }
-  });
 }
 
 // Windows-safe file and folder names.
